@@ -79,6 +79,12 @@ The daemon listens on the Linux loopback address only. To use it from a workstat
 ssh -N -L 9601:127.0.0.1:9601 linux-host
 ```
 
+If SSH uses IPv6 and cannot bind the IPv4 loopback address on your workstation, run this command and open [BlueBook.os over IPv6](http://[::1]:9601/). The remote daemon still listens on IPv4 loopback.
+
+```sh
+ssh -6 -N -L '[::1]:9601:127.0.0.1:9601' linux-host
+```
+
 The health route checks the daemon. To check the model as well, enter `info` and then ask the kernel to read `/etc/hostname` with `fs_read`. Compare its answer with `cat /etc/hostname`. The first response may take longer while the model loads. If chat fails, check `local-omni.service` and its model list before restarting the web daemon.
 
 To switch providers, set `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` in a `[Service]` drop-in using `systemctl --user edit bluebookd.service`, then restart the daemon and verify `info`. To roll back an upgrade, restore the prior binary and unit, reload the user manager and restart only `bluebookd.service`. Keep the shared model service and the BlueBook home directory intact.
