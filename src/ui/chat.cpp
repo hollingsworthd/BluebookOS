@@ -26,6 +26,8 @@ void render_chat(UiContext& ctx) {
   if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f) ImGui::SetScrollHereY(1.0f);
   ImGui::EndChild();
 
+  static bool too_long = false;
+  if (too_long) ImGui::TextWrapped("%s", Kernel::context_error);
   static char buf[512] = {};
   if (ImGui::InputText("##chat_input", buf, sizeof(buf),
                        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_EscapeClearsAll,
@@ -33,7 +35,7 @@ void render_chat(UiContext& ctx) {
     std::string line = buf;
     buf[0] = '\0';
     if (!line.empty()) {
-      ctx.kernel.handle_user_input(line);
+      too_long = ctx.kernel.handle_user_input(line) == Err::ContextExceeded;
     }
   }
   ImGui::End();

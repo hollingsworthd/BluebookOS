@@ -3,7 +3,9 @@
 #include "util/utf8.hpp"
 #include "llm/sse.hpp"
 
+#include <charconv>
 #include <cstdlib>
+#include <string_view>
 #include <map>
 #include <utility>
 
@@ -21,6 +23,16 @@ LLMClient::Config LLMClient::Config::from_environment() {
   Config cfg;
   if (const char* url = std::getenv("BLUEBOOK_LLM_URL"); url && *url) cfg.base_url = url;
   if (const char* id = std::getenv("BLUEBOOK_LLM_MODEL"); id && *id) cfg.model = id;
+  if (const char* raw = std::getenv("BLUEBOOK_LLM_CONTEXT"); raw && *raw) {
+    std::string_view value(raw);
+    int tokens = 0;
+    const auto end = value.data() + value.size();
+    auto parsed = std::from_chars(value.data(), end, tokens);
+    if (parsed.ec == std::errc{} && parsed.ptr == end && tokens >= 8192 && tokens <= 131072)
+      cfg.context_tokens = tokens;
+    else
+      LOG_WARN("BLUEBOOK_LLM_CONTEXT must be 8192 through 131072. Using the default.");
+  }
   return cfg;
 }
 
@@ -29,7 +41,7 @@ std::string LLMClient::Config::seed_toml() const {
   return "[llm]\nbase_url = " + json(base_url).dump() + "\napi_key = \"local\"\n"
          "model = " + json(model).dump() + "\ntimeout_ms = " + std::to_string(timeout_ms) +
          "\ntemperature = " + json(temperature).dump() + "\nmax_tokens = " +
-         std::to_string(max_tokens) +
+         std::to_string(max_tokens) + "\ncontext_tokens = " + std::to_string(context_tokens) +
          "\n\n[ui]\nwallpaper = \"/usr/share/wallpapers/Wallpaper1.png\"\ntheme = \"dark\"\n";
 }
 

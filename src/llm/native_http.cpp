@@ -38,7 +38,7 @@ public:
 
     httplib::Client cli(host, port);
     cli.set_connection_timeout(5, 0);
-    cli.set_read_timeout(300, 0);
+    cli.set_read_timeout(600, 0);
 
     httplib::Headers h;
     for (auto& kv : headers) h.emplace(kv.first, kv.second);
@@ -46,6 +46,14 @@ public:
     auto res = cli.Post(path, h, body, "application/json");
     if (res) {
       last_status_ = res->status;
+      // llama.cpp distinguishes a context overflow from other bad requests.
+      // Only this specific error can be fixed by retrying with less history.
+      if (res->status == 400) {
+        auto response = json::parse(res->body, nullptr, false);
+        if (response.contains("error") && response["error"].contains("type") &&
+            response["error"]["type"] == "exceed_context_size_error")
+          return Err::ContextExceeded;
+      }
       if (res->status != 200) return Err::Http;
       if (on_chunk && !res->body.empty()) on_chunk(res->body.data(), res->body.size());
     } else {

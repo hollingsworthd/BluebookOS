@@ -30,6 +30,17 @@ int main() {
   assert(b.messages.size() == 1);  // only system fits
   std::cout << "budget drop OK\n";
 
+  // The newest request includes a potentially large tool result. Budgeting
+  // must not orphan it or drop the user's question.
+  std::vector<WireMessage> group = {
+      {"user", "old"}, {"assistant", std::string(40000, 'x')},
+      {"user", "Read this"}, {"assistant", "", "", {{"x", "fs_read", json::object()}}},
+      {"tool", std::string(65536, 't'), "x"}};
+  Assembled c = assemble(u, "", group, 20000);
+  assert(c.messages.size() == 4 && c.messages[1].content == "Read this");
+  assert(c.messages[2].tool_calls[0].id == c.messages[3].tool_call_id);
+  assert(c.approx_tokens <= 20000);
+
   std::cout << "test_prompt: PASS\n";
   return 0;
 }

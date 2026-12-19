@@ -22,9 +22,10 @@ Assembled assemble(const Uni& uni, const std::string& addendum,
     int cost = 0;
     do {
       const auto& m = history[--first];
-      cost += estimate_tokens(m.content);
+      // Account for role markers even on short messages and empty tool calls.
+      cost += 6 + estimate_tokens(m.content) + estimate_tokens(m.tool_call_id);
       for (const auto& call : m.tool_calls)
-        cost += estimate_tokens(call.name + call.args.dump());
+        cost += 12 + estimate_tokens(call.id + call.name + call.args.dump());
     } while (first > 0 && history[first].role != "user");
     if (used + cost > token_budget) break;
     start = first;

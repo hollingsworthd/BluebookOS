@@ -175,7 +175,8 @@ void render_terminal(UiContext& ctx) {
         term_out(ctx, "reboot: use --reset flag to reseed.");
       } else {
         // send to kernel
-        ctx.kernel.handle_user_input(line);
+        if (ctx.kernel.handle_user_input(line) == Err::ContextExceeded)
+          term_out(ctx, Kernel::context_error);
         // append assistant replies from history
         auto& hist = ctx.kernel.session().history;
         if (!hist.empty()) {

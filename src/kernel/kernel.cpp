@@ -121,15 +121,36 @@ Err Kernel::handle_user_input(const std::string& text) {
 
 Err Kernel::tool_rounds(const std::string& /*user_text*/) {
   tools_.clear_events();
+  static const std::vector<json> tools_schema = json::parse(KERNEL_TOOLS_JSON);
+  static const int schema_tokens = estimate_tokens(KERNEL_TOOLS_JSON);
+  const auto& cfg = llm_.config();
+  const int budget = cfg.context_tokens - cfg.max_tokens - 512 - schema_tokens;
   for (int round = 0; round < 8; ++round) {
-    Assembled req = assemble(uni_, addendum_, history_to_wire(), 4096);
-    static const std::vector<json> tools_schema = json::parse(KERNEL_TOOLS_JSON);
+    auto req = assemble(uni_, addendum_, history_to_wire(), budget);
+    // Never ask the model to reply to the system prompt without the current turn.
+    if (req.messages.size() < 2) return Err::ContextExceeded;
 
     ChatResponse resp;
-    Err e = llm_.chat(req.messages, tools_schema, true, true,
-                      [](const std::string&) {},
-                      [](const ToolCall&) {},
-                      resp);
+    Err e;
+    for (;;) {
+      e = llm_.chat(req.messages, tools_schema, true, true, {}, {}, resp);
+      if (e != Err::ContextExceeded) break;
+
+      // Token estimation can undercount dense text. Halve the older turns on
+      // each rejection without repeating a tool action or modifying the session.
+      size_t turns = 0;
+      for (const auto& message : req.messages)
+        if (message.role == "user") ++turns;
+      if (turns <= 1) return e;
+      size_t discard = turns / 2;
+      auto next = req.messages.begin() + 1;
+      for (; next != req.messages.end(); ++next) {
+        if (next->role != "user") continue;
+        if (discard == 0) break;
+        --discard;
+      }
+      req.messages.erase(req.messages.begin() + 1, next);
+    }
     if (!is_ok(e)) {
       LOG_ERROR("llm chat: " + resp.error);
       return e;

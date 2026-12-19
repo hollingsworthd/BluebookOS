@@ -41,22 +41,30 @@ BlueBook.os uses **Huihui Qwen3-Omni 30B A3B Instruct Abliterated** through a lo
 | --- | --- |
 | `BLUEBOOK_LLM_MODEL` | `huihui-qwen3-omni-30b-a3b-instruct-abliterated` |
 | `BLUEBOOK_LLM_URL` | `http://127.0.0.1:9931/v1` |
+| `BLUEBOOK_LLM_CONTEXT` | `131072` tokens per sequence (128K) |
 | `BLUEBOOK_HOME` | `~/.bluebook` |
 | Web address | [http://127.0.0.1:9601](http://127.0.0.1:9601) |
 
 Use the Instruct model’s own chat template. The client leaves thinking flags unset. The kernel sends [the original system prompt](assets/bluebook.uni) and the [tool schema](src/kernel/tools.json). It combines streamed function arguments and returns each tool result with its call ID.
 
-Both programs read the model and URL from the environment at startup. The daemon's `--llm` option takes precedence over the URL. The first boot seeds a snapshot in the virtual `/etc/bluebook.toml`. Use `info` in the terminal to see the active model and URL on an existing installation. There is no need to reset the filesystem.
+The deployed server uses 2× YaRN scaling to extend this checkpoint's 65,536-token training window to 131,072 tokens (128K). Recall and accuracy beyond 65,536 tokens are uncertain. Its two request slots share one 128K key/value cache. A single request can use the full window when the other slot is idle. If both clients need a long context at once, run their requests in sequence.
+
+The 128K window covers the system prompt, tool definitions, recent conversation, tool results and the reply. BlueBook reserves up to 4,096 tokens for each reply plus 512 for the chat template. It estimates the size of the remaining input from UTF-8 bytes. When earlier turns no longer fit, it leaves them in your session and omits them from the request. If the server reports a context overflow, BlueBook retries with fewer complete turns. If the current turn alone is too large, shorten the request or read a smaller file.
+
+Both programs read the model, URL and context from the environment at startup. The daemon's `--llm` option takes precedence over the URL. The first boot seeds a snapshot in the virtual `/etc/bluebook.toml`. Use `info` in the terminal to check the active model, URL, `context_tokens` and reply cap `max_tokens` on an existing installation. There is no need to reset the filesystem.
 
 ## Run on Linux
 
-The [user unit](deploy/bluebookd.service) expects this checkout at `~/Projects/bluebook.os` and a separately managed `local-omni.service` on the same Linux host. Check that the model list contains the exact alias above. Build with CMake 3.20 or later, Ninja and a C++20 compiler. The daemon and tests do not require a graphical session.
+The [user unit](deploy/bluebookd.service) expects this checkout at `~/Projects/bluebook.os` and a separately managed `local-omni.service` on the same Linux host. Check that the model list contains the exact alias above. Check the server's per-sequence limit before using long prompts. With llama.cpp, read `default_generation_settings.n_ctx` from `/props` on the model server. A total context split between multiple slots can give each slot a smaller window. To match a smaller server, set `BLUEBOOK_LLM_CONTEXT` to its per-sequence limit between 8192 and 131072 in the daemon's service environment and restart `bluebookd`.
+
+Build with CMake 3.20 or later, Ninja and a C++20 compiler. The daemon and tests do not require a graphical session.
 
 ```sh
 cd ~/Projects/bluebook.os
 export PATH="$HOME/.local/bin:$PATH"
 systemctl --user is-active local-omni.service
 python3 -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:9931/v1/models", timeout=5).read().decode())'
+python3 -c 'import json, urllib.request as u; print(json.load(u.urlopen("http://127.0.0.1:9931/props", timeout=30))["default_generation_settings"]["n_ctx"])'
 cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native --parallel 4 --target bluebookd test_hash test_vfs test_vcs test_prompt test_tools
 ctest --test-dir build/native --output-on-failure

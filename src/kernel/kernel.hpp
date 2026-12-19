@@ -33,6 +33,8 @@ public:
 
   // Entry point for a line of user input (terminal or chat). Runs the tool loop.
   Err handle_user_input(const std::string& text);
+  static constexpr const char* context_error =
+      "This turn exceeds the model context. Send a shorter request or read a smaller file.";
 
   Session& session() { return session_; }
   const Session& session() const { return session_; }

@@ -363,7 +363,7 @@ struct Session {
 };
 ```
 
-Persist session as `$BLUEBOOK_HOME/session.json` (native) / `/bluebook/session.json` (WASM). Cap history at the last 40 non-system messages. If over the model context budget, drop oldest user/assistant/tool triples first. Never drop the system prompt.
+Persist session as `$BLUEBOOK_HOME/session.json` (native) / `/bluebook/session.json` (WASM). Use the context budget in §13 to select the most recent complete turns for each request, including tool calls and their results. Leave persisted history intact when reducing a request. Never drop the system prompt or send it alone in response to a user turn.
 
 ### 9.2 Kernel addendum
 
@@ -439,7 +439,7 @@ OpenAI `tools` array, `type: function`, `strict` where the local server honors i
 
 | name | args | result |
 | --- | --- | --- |
-| `kernel_info` | | `{ "model", "endpoint", "uptime", "cwd", "head", "epoch" }` |
+| `kernel_info` | | `{ "model", "endpoint", "context_tokens", "max_tokens", "uptime", "cwd", "head", "epoch" }` |
 | `kernel_exec` | `path`, `argv` json array | `{ "stdout", "stderr", "code" }` |
 | `kernel_generate` | `kind`, `name`, `spec` | `{ "path", "cached", "hash" }` |
 | `cache_get` | `key` | `{ "hit", "path" }` |
@@ -517,6 +517,7 @@ model    = "huihui-qwen3-omni-30b-a3b-instruct-abliterated"
 timeout_ms = 600000
 temperature = 0.7
 max_tokens = 4096
+context_tokens = 131072
 
 [ui]
 wallpaper = "/usr/share/wallpapers/Wallpaper1.png"
@@ -527,9 +528,9 @@ theme = "dark"
 # path = "~/.bluebook"
 ```
 
-The native desktop and daemon use `LLMClient::Config` as the single source of defaults. `BLUEBOOK_HOME` defaults to `~/.bluebook`. Nonempty `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` override the endpoint and model at startup. The daemon also supports `--llm URL` with precedence over `BLUEBOOK_LLM_URL`. Fresh stores receive the resolved URL and model as a virtual config snapshot. Existing snapshots do not configure the process. The `info` builtin reports the active settings.
+The native desktop and daemon use `LLMClient::Config` as the single source of defaults. `BLUEBOOK_HOME` defaults to `~/.bluebook`. Nonempty `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` override the endpoint and model at startup. The `BLUEBOOK_LLM_CONTEXT` environment variable selects a per-sequence context budget of 8192 through 131072 tokens. Invalid values log a warning and use the default of 131072. The daemon also supports `--llm URL` with precedence over `BLUEBOOK_LLM_URL`. Fresh stores receive the resolved URL and model as a virtual config snapshot. Existing snapshots do not configure the process. The `info` builtin reports the active settings.
 
-The deployment uses Huihui Qwen3-Omni 30B A3B Instruct Abliterated via `local-omni.service`. BlueBook submits text and tools. Keep the provider's chat template defaults and omit thinking overrides. CMake embeds `src/kernel/tools.json` in both executables.
+The deployment uses Huihui Qwen3-Omni 30B A3B Instruct Abliterated via `local-omni.service`. The shared server uses 2× YaRN scaling from a 65,536-token training context. The two slots draw from one 131,072-token cache. Effective recall in the extended range must be tested separately. BlueBook submits text and tools. Keep the provider's chat template defaults and omit thinking overrides. CMake embeds `src/kernel/tools.json` in both executables.
 
 Request body:
 
@@ -564,7 +565,7 @@ Assembled assemble(const Uni& uni, string addendum, const Session& s, int token_
 
 `Uni` is the parsed JSON of `bluebook.uni` plus the original raw string. Always send the **raw file text** as the system content, not a re-serialized JSON (key order and whitespace in the file are canonical). Validate on load: top-level object has `bbos_system`. If missing, refuse to boot with a UI error.
 
-Token estimate: `ceil(utf8_bytes / 4)`. Reserve `max_tokens` plus 512. Drop oldest history first as in §9.1.
+Estimate tokens with `ceil(utf8_bytes / 4)` and allow for message markers and tool IDs. From `context_tokens`, reserve the tool schema, `max_tokens` for the response and 512 tokens of template overhead. Drop oldest turns from the request first as in §9.1. For llama.cpp HTTP 400 `exceed_context_size_error`, retry with half as many turns rounded up. Never retry tool actions. If the newest turn alone cannot fit, report a context error.
 
 `bluebook.uni` is also always present at `/sys/prompt/bluebook.uni` so the kernel can `fs_read` it.
 
@@ -724,8 +725,8 @@ Native: `$BLUEBOOK_HOME/kernel.log` plus stderr. WASM: ring in inspector, also `
 - `test_hash`: known SHA-256 vector
 - `test_vfs`: mkdir/write/read/list/remove/rename/normalize `..`
 - `test_vcs`: init, add, commit, log, modify, diff, checkout restores bytes
-- `test_prompt`: uni loads, assemble puts system first
-- `test_tools` checks the runtime model and virtual config, split SSE function arguments, matching call IDs, incomplete responses, and `fs_write` followed by `fs_read` through `dispatch`.
+- `test_prompt` checks prompt loading, system placement and trimming whole turns including large tool results.
+- `test_tools` checks the runtime model and virtual config, a 120K estimated prompt, context overflow and retry, split SSE function arguments, matching call IDs, incomplete responses, and `fs_write` followed by `fs_read` through `dispatch`.
 - Manual: native window opens; WASM `index.html` shows the shell
 
 ## 22. Implementation order

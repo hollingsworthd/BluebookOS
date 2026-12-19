@@ -26,7 +26,8 @@ enum class Err {
   Http,
   Llm,
   Tool,
-  Overflow
+  Overflow,
+  ContextExceeded
 };
 
 template <class T>
@@ -61,6 +62,7 @@ inline const char* err_name(Err e) {
     case Err::Llm: return "Llm";
     case Err::Tool: return "Tool";
     case Err::Overflow: return "Overflow";
+    case Err::ContextExceeded: return "ContextExceeded";
   }
   return "Unknown";
 }

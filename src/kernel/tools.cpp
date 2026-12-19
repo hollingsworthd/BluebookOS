@@ -294,6 +294,8 @@ Result<json> Tools::do_vcs_branch(const json& a) {
 Result<json> Tools::do_kernel_info(const json& /*a*/) {
   Result<json> r; r.value = json::object();
   r.value["model"] = llm_.config().model;
+  r.value["context_tokens"] = llm_.config().context_tokens;
+  r.value["max_tokens"] = llm_.config().max_tokens;
   r.value["endpoint"] = llm_.config().base_url;
   r.value["cwd"] = cwd_;
   r.value["head"] = vcs_.head_short();

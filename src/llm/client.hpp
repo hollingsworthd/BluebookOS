@@ -50,6 +50,7 @@ public:
     std::string model = "huihui-qwen3-omni-30b-a3b-instruct-abliterated";
     int timeout_ms = 600000;
     double temperature = 0.7;
+    int context_tokens = 131072;  // Total window for one sequence, including output.
     int max_tokens = 4096;
 
     static Config from_environment();

@@ -317,7 +317,8 @@ Err Daemon::start(const DaemonCfg& cfg) {
     std::string assistant;
     if (!text.empty()) {
       if (!run_builtin(text, *cfg.vfs, *cfg.kernel, *cfg.persist, output)) {
-        cfg.kernel->handle_user_input(text);
+        if (cfg.kernel->handle_user_input(text) == Err::ContextExceeded)
+          output.push_back(Kernel::context_error);
         auto& hist = cfg.kernel->session().history;
         if (!hist.empty() && hist.back().role == Message::Assistant)
           assistant = hist.back().content;
