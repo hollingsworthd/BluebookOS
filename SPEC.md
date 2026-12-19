@@ -38,7 +38,7 @@ Do not require `sudo`. Toolchain and libraries live under `$HOME/.local` or are 
 
 One CMake project, two toolchains. Shared code is everything except the platform glue in `src/platform/`.
 
-Native without X11/GL headers: still build `bluebookd`, a kernel daemon that serves the WASM UI on `127.0.0.1:9601`. The WASM UI talks to the daemon over HTTP. This is a fallback, not the primary native path.
+On Linux without X11/GL headers, build `bluebookd`. It serves the web shell from `web/` on `127.0.0.1:9601`. This shell uses the daemon’s C++ kernel over HTTP.
 
 ## 4. UI framework
 
@@ -507,13 +507,13 @@ Allowed `op`: `write`, `mkdir`, `remove`, `rename`, `exec` (only other scripts /
 
 OpenAI-compatible `POST {base}/chat/completions`.
 
-Config (`$BLUEBOOK_HOME/config.toml` and `/etc/bluebook.toml` in VFS):
+The first-boot VFS snapshot at `/etc/bluebook.toml` contains these defaults.
 
 ```toml
 [llm]
 base_url = "http://127.0.0.1:9931/v1"
 api_key  = "local"
-model    = "nemotron-3.5-super"
+model    = "huihui-qwen3-omni-30b-a3b-instruct-abliterated"
 timeout_ms = 600000
 temperature = 0.7
 max_tokens = 4096
@@ -527,7 +527,9 @@ theme = "dark"
 # path = "~/.bluebook"
 ```
 
-Native default `BLUEBOOK_HOME` = `~/.bluebook`. Env `BLUEBOOK_HOME` overrides. Env `BLUEBOOK_LLM_URL` overrides `base_url`.
+The native desktop and daemon use `LLMClient::Config` as the single source of defaults. `BLUEBOOK_HOME` defaults to `~/.bluebook`. Nonempty `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` override the endpoint and model at startup. The daemon also supports `--llm URL` with precedence over `BLUEBOOK_LLM_URL`. Fresh stores receive the resolved URL and model as a virtual config snapshot. Existing snapshots do not configure the process. The `info` builtin reports the active settings.
+
+The deployment uses Huihui Qwen3-Omni 30B A3B Instruct Abliterated via `local-omni.service`. BlueBook submits text and tools. Keep the provider's chat template defaults and omit thinking overrides. CMake embeds `src/kernel/tools.json` in both executables.
 
 Request body:
 
@@ -543,7 +545,7 @@ Request body:
 }
 ```
 
-SSE parser understands `data: {choices[0].delta.content}` and `delta.tool_calls`. `data: [DONE]` ends the stream. Non-stream fallback if the server rejects `stream`.
+The SSE parser collects `choices[0].delta.content` and `delta.tool_calls` by index, including deltas with null content. A finish reason or `data: [DONE]` marks completion. Parse arguments only after the full call arrives. An assistant message carries the tool call ID, name and JSON-encoded arguments. Its result uses the same `tool_call_id`. Trim complete turns together when fitting history to the token budget.
 
 WASM CORS: the app is served from `http://127.0.0.1:<port>`. Document that the LLM server must send `Access-Control-Allow-Origin` or the user must run `bluebookd` as a proxy (`/v1/*` forwarded). `bluebookd` always proxies `/v1` to `base_url` to make the WASM UI work.
 
@@ -627,11 +629,15 @@ First frame: `FS.mkdir('/bluebook'); FS.mount(IDBFS, {}, '/bluebook'); FS.syncfs
 
 ### 15.3 `bluebookd`
 
-Listens `127.0.0.1:9601` (config `daemon.port`). Routes:
+The [Linux user service](deploy/bluebookd.service) starts `~/.local/bin/bluebookd --bind 127.0.0.1 --port 9601` with `BLUEBOOK_ROOT=~/Projects/bluebook.os` and `BLUEBOOK_HOME=~/.bluebook`. It requests `local-omni.service` for the loopback model endpoint. Remote clients connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
+
+The daemon serves these routes.
 
 - `GET /` `GET /bluebook.js` `GET /bluebook.wasm` `GET /assets/*` — static
-- `POST /v1/*` — proxy to LLM `base_url`
-- `GET/POST /api/fs/*` ` /api/vcs/*` ` /api/kernel/*` — optional; the WASM build does **not** need these because the kernel runs in-WASM. Used only if we ship a “thin client” later. v1 WASM is fat: kernel in the browser.
+- `GET /health` — daemon liveness
+- `GET /v1/*` and `POST /v1/*` — proxy to the loopback LLM
+- `GET /api/state`, `GET /api/ls`, `GET /api/read` — web shell state and virtual files
+- `POST /api/input` — terminal builtin or kernel prompt
 
 ### 15.4 Embedded assets
 
@@ -667,7 +673,7 @@ Tests: `ctest` in `build/native`. WASM is smoke-tested by `node` instantiating t
 2. Resolve home. Create directories.
 3. Open sqlite, migrate, load nodes. If empty, seed (§7.3) and `vcs init`.
 4. Load `bluebook.uni` from embed; if VFS file differs, keep VFS file (user edits win).
-5. Load config.toml (home overrides VFS `/etc/bluebook.toml`).
+5. Use the resolved startup configuration from §12 for the kernel and the VFS seed.
 6. Restore `session.json` if present.
 7. Probe LLM `GET {base}/models` (timeout 2s). Status bar uses the result. Do not block UI.
 8. Enter frame loop. Print terminal banner:
@@ -719,7 +725,7 @@ Native: `$BLUEBOOK_HOME/kernel.log` plus stderr. WASM: ring in inspector, also `
 - `test_vfs`: mkdir/write/read/list/remove/rename/normalize `..`
 - `test_vcs`: init, add, commit, log, modify, diff, checkout restores bytes
 - `test_prompt`: uni loads, assemble puts system first
-- `test_tools`: `fs_write` then `fs_read` through `dispatch`
+- `test_tools` checks the runtime model and virtual config, split SSE function arguments, matching call IDs, incomplete responses, and `fs_write` followed by `fs_read` through `dispatch`.
 - Manual: native window opens; WASM `index.html` shows the shell
 
 ## 22. Implementation order

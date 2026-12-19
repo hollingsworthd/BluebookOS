@@ -1,4 +1,6 @@
 #include "kernel/kernel.hpp"
+#include "platform/home.hpp"
+#include "tools_schema.hpp"
 #include "core/hash.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
@@ -24,9 +26,7 @@ Kernel::Kernel(VFS& vfs, VcsOps& vcs, Persist& persist, LLMClient& llm, const Un
 }
 
 Err Kernel::load_session() {
-  std::string home = getenv("BLUEBOOK_HOME");
-  std::string base = !home.empty() ? home : (std::string(getenv("HOME")) + "/.bluebook");
-  std::string path = base + "/session.json";
+  std::string path = bluebook_session_path();
   std::ifstream f(path);
   if (!f) return Err::Ok;
   std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -61,9 +61,7 @@ Err Kernel::load_session() {
 }
 
 Err Kernel::save_session() {
-  std::string home = getenv("BLUEBOOK_HOME");
-  std::string base = !home.empty() ? home : (std::string(getenv("HOME")) + "/.bluebook");
-  std::string path = base + "/session.json";
+  std::string path = bluebook_session_path();
   json j;
   j["cwd"] = session_.cwd;
   json hist = json::array();
@@ -102,6 +100,8 @@ std::vector<WireMessage> Kernel::history_to_wire() const {
              : (m.role == Message::Assistant) ? "assistant"
              : (m.role == Message::Tool) ? "tool" : "user";
     w.content = m.content;
+    w.tool_call_id = m.tool_call_id;
+    w.tool_calls = m.tool_calls;
     out.push_back(w);
   }
   return out;
@@ -123,19 +123,10 @@ Err Kernel::tool_rounds(const std::string& /*user_text*/) {
   tools_.clear_events();
   for (int round = 0; round < 8; ++round) {
     Assembled req = assemble(uni_, addendum_, history_to_wire(), 4096);
-    std::vector<ChatMessage> cmsgs;
-    for (auto& w : req.messages) {
-      ChatMessage cm;
-      cm.role = w.role;
-      cm.content = w.content;
-      cmsgs.push_back(cm);
-    }
-    std::vector<json> tools_schema;
-    try { tools_schema = json::parse(KERNEL_TOOLS_JSON ? KERNEL_TOOLS_JSON : "[]"); }
-    catch (...) {}
+    static const std::vector<json> tools_schema = json::parse(KERNEL_TOOLS_JSON);
 
     ChatResponse resp;
-    Err e = llm_.chat(cmsgs, tools_schema, true, true,
+    Err e = llm_.chat(req.messages, tools_schema, true, true,
                       [](const std::string&) {},
                       [](const ToolCall&) {},
                       resp);
@@ -146,6 +137,7 @@ Err Kernel::tool_rounds(const std::string& /*user_text*/) {
 
     if (!resp.tool_calls.empty()) {
       Message am; am.role = Message::Assistant;
+      am.content = resp.text;
       am.tool_calls = resp.tool_calls;
       session_.history.push_back(am);
       for (auto& call : resp.tool_calls) {

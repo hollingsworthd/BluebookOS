@@ -1,15 +1,13 @@
 #pragma once
 
 #include "prompt/uni.hpp"
+#include "llm/client.hpp"
 
 #include <string>
 #include <utility>
 #include <vector>
 
-struct WireMessage {
-  std::string role;    // system | user | assistant | tool
-  std::string content;
-};
+using WireMessage = ChatMessage;
 
 struct Assembled {
   std::vector<WireMessage> messages;  // system first

@@ -44,7 +44,7 @@ struct Ctx {
 Ctx* g_ctx = nullptr;
 std::unique_ptr<Shell> g_shell;
 
-void boot(const std::string& llm_url, bool reset) {
+void boot(const LLMClient::Config& cfg, bool reset) {
   g_ctx = new Ctx();
   Ctx& c = *g_ctx;
 
@@ -79,11 +79,7 @@ void boot(const std::string& llm_url, bool reset) {
       c.persist.db().exec("DELETE FROM nodes;");
       c.vfs.restore_begin();
     }
-    std::string config_toml =
-        "[llm]\nbase_url = \"" + llm_url + "\"\napi_key = \"local\"\n"
-        "model = \"nemotron-3.5-super\"\ntimeout_ms = 600000\n"
-        "temperature = 0.7\nmax_tokens = 4096\n\n[ui]\nwallpaper = \"/usr/share/wallpapers/Wallpaper1.png\"\ntheme = \"dark\"\n";
-    if (seed_apply(c.vfs, "bluebook", config_toml) != Err::Ok) {
+    if (seed_apply(c.vfs, "bluebook", cfg.seed_toml()) != Err::Ok) {
       LOG_ERROR("seed failed");
       return;
     }
@@ -103,8 +99,6 @@ void boot(const std::string& llm_url, bool reset) {
   }
 
   // 5. llm + kernel
-  LLMClient::Config cfg;
-  cfg.base_url = llm_url;
   c.llm = LLMClient(cfg);
   c.kernel = std::make_unique<Kernel>(c.vfs, *c.vcs, c.persist, c.llm, c.uni);
   c.kernel->load_session();
@@ -121,11 +115,7 @@ static void init() {
   simgui_desc_t sid = {};
   simgui_setup(&sid);
 
-  const char* llm_url = getenv("BLUEBOOK_LLM_URL");
-  std::string llm = llm_url ? llm_url : "http://127.0.0.1:9931/v1";
-  bool reset = false;
-
-  boot(llm, reset);
+  boot(LLMClient::Config::from_environment(), false);
 
   if (g_ctx && g_ctx->ready) {
     UiContext ui_ctx{

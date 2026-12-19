@@ -33,13 +33,62 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
+## Qwen3-Omni kernel
+
+BlueBook.os uses **Huihui Qwen3-Omni 30B A3B Instruct Abliterated** through a local OpenAI-compatible service. The desktop and `bluebookd` send text and filesystem tool requests. Audio capture and playback are outside this interface. The model server runs separately and can serve other applications. BlueBook keeps its own session and virtual files in `BLUEBOOK_HOME`.
+
+| Setting | Default |
+| --- | --- |
+| `BLUEBOOK_LLM_MODEL` | `huihui-qwen3-omni-30b-a3b-instruct-abliterated` |
+| `BLUEBOOK_LLM_URL` | `http://127.0.0.1:9931/v1` |
+| `BLUEBOOK_HOME` | `~/.bluebook` |
+| Web address | [http://127.0.0.1:9601](http://127.0.0.1:9601) |
+
+Use the Instruct model’s own chat template. The client leaves thinking flags unset. The kernel sends [the original system prompt](assets/bluebook.uni) and the [tool schema](src/kernel/tools.json). It combines streamed function arguments and returns each tool result with its call ID.
+
+Both programs read the model and URL from the environment at startup. The daemon's `--llm` option takes precedence over the URL. The first boot seeds a snapshot in the virtual `/etc/bluebook.toml`. Use `info` in the terminal to see the active model and URL on an existing installation. There is no need to reset the filesystem.
+
+## Run on Linux
+
+The [user unit](deploy/bluebookd.service) expects this checkout at `~/Projects/bluebook.os` and a separately managed `local-omni.service` on the same Linux host. Check that the model list contains the exact alias above. Build with CMake 3.20 or later, Ninja and a C++20 compiler. The daemon and tests do not require a graphical session.
+
+```sh
+cd ~/Projects/bluebook.os
+export PATH="$HOME/.local/bin:$PATH"
+systemctl --user is-active local-omni.service
+python3 -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:9931/v1/models", timeout=5).read().decode())'
+cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --parallel 4 --target bluebookd test_hash test_vfs test_vcs test_prompt test_tools
+ctest --test-dir build/native --output-on-failure
+```
+
+Install or update between sessions. Preserve existing service overrides and back up the previous binary and unit before replacing them.
+
+```sh
+install -Dm755 build/native/bluebookd "$HOME/.local/bin/bluebookd"
+install -Dm644 deploy/bluebookd.service "$HOME/.config/systemd/user/bluebookd.service"
+systemctl --user daemon-reload
+systemctl --user enable bluebookd.service
+systemctl --user restart bluebookd.service
+python3 -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:9601/health", timeout=5).read().decode())'
+```
+
+The daemon listens on the Linux loopback address only. To use it from a workstation, keep this SSH tunnel open and visit [BlueBook.os](http://127.0.0.1:9601). Replace the hostname for a different Linux host.
+
+```sh
+ssh -N -L 9601:127.0.0.1:9601 linux-host
+```
+
+The health route checks the daemon. To check the model as well, enter `info` and then ask the kernel to read `/etc/hostname` with `fs_read`. Compare its answer with `cat /etc/hostname`. The first response may take longer while the model loads. If chat fails, check `local-omni.service` and its model list before restarting the web daemon.
+
+To switch providers, set `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` in a `[Service]` drop-in using `systemctl --user edit bluebookd.service`, then restart the daemon and verify `info`. To roll back an upgrade, restore the prior binary and unit, reload the user manager and restart only `bluebookd.service`. Keep the shared model service and the BlueBook home directory intact.
+
 -----
 
+#### Example prompt
 
+The running kernel reads [assets/bluebook.uni](assets/bluebook.uni). The original example below illustrates the prompt structure.
 
------
-
-#### LLM Prompt:
 ```
 {
   "bbos_system": {

@@ -8,9 +8,9 @@
 #include <string>
 
 struct DaemonCfg {
-  std::string bind = "0.0.0.0";
+  std::string bind = "127.0.0.1";
   int port = 9601;
-  std::string llm_base_url = "http://127.0.0.1:9931/v1";
+  LLMClient::Config llm = LLMClient::Config::from_environment();
   std::string www_root;
   std::string assets_root;
   VFS* vfs = nullptr;
@@ -18,7 +18,7 @@ struct DaemonCfg {
   Persist* persist = nullptr;
 };
 
-// bluebookd: LAN web shell, static assets, /v1 LLM proxy.
+// bluebookd: local web shell, static assets, /v1 LLM proxy.
 class Daemon {
 public:
   Err start(const DaemonCfg& cfg);

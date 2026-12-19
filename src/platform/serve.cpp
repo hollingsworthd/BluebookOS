@@ -236,8 +236,8 @@ Err Daemon::start(const DaemonCfg& cfg) {
   std::string lhost = "127.0.0.1";
   int lport = 9931;
   {
-    size_t s = cfg.llm_base_url.find("://");
-    std::string rest = (s == std::string::npos) ? cfg.llm_base_url : cfg.llm_base_url.substr(s + 3);
+    size_t s = cfg.llm.base_url.find("://");
+    std::string rest = (s == std::string::npos) ? cfg.llm.base_url : cfg.llm.base_url.substr(s + 3);
     size_t slash = rest.find('/');
     std::string authority = (slash == std::string::npos) ? rest : rest.substr(0, slash);
     size_t colon = authority.find(':');
@@ -352,7 +352,8 @@ Err Daemon::start(const DaemonCfg& cfg) {
     auto up = cli.Post(upstream_path, req.headers, req.body, "application/json");
     if (!up) { res.status = 502; res.set_content("bad gateway", "text/plain"); return; }
     res.status = up->status;
-    res.set_content(up->body, "application/json");
+    auto content_type = up->get_header_value("Content-Type");
+    res.set_content(up->body, content_type.empty() ? "application/json" : content_type);
   };
   svr.Get("/v1/(.*)", proxy_v1);
   svr.Post("/v1/(.*)", proxy_v1);

@@ -12,7 +12,9 @@ Err ObjectStore::write(ObjType type, const ByteVec& payload, Hash& out_id) {
   if (!st.s) return Err::Sqlite;
   st.bind_blob(1, out_id.data(), 32);
   st.bind_int64(2, (int64_t)type);
-  st.bind_blob(3, payload.data(), (int)payload.size());
+  // SQLite interprets a null pointer as SQL NULL even for a zero-byte blob.
+  const uint8_t empty = 0;
+  st.bind_blob(3, payload.empty() ? &empty : payload.data(), (int)payload.size());
   Err e = st.step();
   st.reset();
   return e;
@@ -28,6 +30,7 @@ Err ObjectStore::read(const Hash& id, ObjType& type, ByteVec& out) const {
   type = (ObjType)st.column_int64(0);
   const void* pb = st.column_blob(1);
   int plen = st.column_bytes(1);
+  out.clear();
   if (pb && plen > 0) out.assign((const uint8_t*)pb, (const uint8_t*)pb + plen);
   st.reset();
   return Err::Ok;

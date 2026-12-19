@@ -1,9 +1,10 @@
 #include "vcs/objects.hpp"
 #include "core/hash.hpp"
 
-#include <algorithm>
+#include <charconv>
 #include <cstring>
 #include <sstream>
+#include <string_view>
 
 const char* obj_type_tag(ObjType t) {
   switch (t) {
@@ -29,8 +30,8 @@ ByteVec encode_tree(const Tree& tree) {
   // entries already sorted by name
   ByteVec out;
   for (const auto& e : tree.entries) {
-    const char* mode_str = (e.kind == NodeKind::Dir) ? "40000" : "100644";
-    out.insert(out.end(), mode_str, mode_str + 6);
+    const std::string_view mode = (e.kind == NodeKind::Dir) ? "40000" : "100644";
+    out.insert(out.end(), mode.begin(), mode.end());
     out.push_back(' ');
     out.insert(out.end(), e.name.begin(), e.name.end());
     out.push_back('\0');
@@ -48,7 +49,8 @@ ByteVec encode_commit(const Commit& c) {
   os << "author " << c.author << " " << c.time << "\n";
   os << "\n";
   os << c.message;
-  return ByteVec(os.str().begin(), os.str().end());
+  const std::string text = os.str();
+  return ByteVec(text.begin(), text.end());
 }
 
 Blob decode_blob(const ByteVec& payload) { Blob b; b.bytes = payload; return b; }
@@ -57,11 +59,14 @@ Tree decode_tree(const ByteVec& payload) {
   Tree t;
   size_t i = 0;
   while (i < payload.size()) {
-    // read mode (6 chars) + space
-    if (i + 7 > payload.size()) break;
-    std::string mode((const char*)payload.data() + i, 6);
-    i += 6;  // mode
-    if (i < payload.size() && payload[i] == ' ') i++;
+    // Directory modes have five digits. Older snapshots padded them with NUL.
+    const size_t start = i;
+    while (i < payload.size() && payload[i] != ' ') ++i;
+    if (i == payload.size()) break;
+    std::string_view mode(reinterpret_cast<const char*>(payload.data() + start), i - start);
+    if (mode == std::string_view("40000\0", 6)) mode.remove_suffix(1);
+    if (mode != "40000" && mode != "100644") break;
+    ++i;
     // read name until \0
     size_t name_end = i;
     while (name_end < payload.size() && payload[name_end] != '\0') ++name_end;
@@ -82,8 +87,7 @@ Tree decode_tree(const ByteVec& payload) {
 }
 
 Commit decode_commit(const ByteVec& payload) {
-  Commit c;
-  c.parent.fill(0);
+  Commit c{};
   std::string text(payload.begin(), payload.end());
   // parse: tree <hex>\n [parent <hex>\n] author user <unix>\n\n<message>
   size_t pos = 0;
@@ -102,15 +106,13 @@ Commit decode_commit(const ByteVec& payload) {
   }
   // author ...
   if (line.rfind("author ", 0) == 0) {
-    size_t lt = line.find_last_of(' ');
-    if (lt != std::string::npos) c.time = std::stoll(line.substr(lt + 1));
+    const size_t sep = line.find_last_of(' ');
+    if (sep >= 7 && sep != std::string::npos) {
+      c.author = line.substr(7, sep - 7);
+      std::from_chars(line.data() + sep + 1, line.data() + line.size(), c.time);
+    }
     next_line(line);
   }
-  // blank line
-  if (line.empty()) next_line(line);
-  // rest is message (but we consumed one line after blank). Re-do simply:
-  // Find the blank line boundary.
-  size_t blank = text.find("\n\n");
-  if (blank != std::string::npos) c.message = text.substr(blank + 2);
+  if (line.empty()) c.message = text.substr(pos);
   return c;
 }

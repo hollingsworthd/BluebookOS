@@ -1,0 +1,4 @@
+#pragma once
+
+// CMake embeds the same OpenAI schema in the desktop and daemon kernels.
+inline constexpr char KERNEL_TOOLS_JSON[] = R"bbtools(@BLUEBOOK_TOOLS_JSON@)bbtools";

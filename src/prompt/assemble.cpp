@@ -13,18 +13,24 @@ Assembled assemble(const Uni& uni, const std::string& addendum,
   }
   a.messages.push_back({"system", system});
 
-  // Append history, newest-first fitting within budget, then reverse to keep order.
-  // Reserve max_tokens + 512 is handled by caller passing token_budget.
-  std::vector<WireMessage> kept;
+  // Keep each user turn and any tool exchanges together. A tool result without
+  // its assistant call would be an invalid continuation for the model.
+  size_t start = history.size();
   int used = estimate_tokens(system);
-  for (auto it = history.rbegin(); it != history.rend(); ++it) {
-    int t = estimate_tokens(it->content);
-    if (used + t > token_budget && !kept.empty()) break;
-    kept.push_back(*it);
-    used += t;
+  while (start > 0) {
+    size_t first = start;
+    int cost = 0;
+    do {
+      const auto& m = history[--first];
+      cost += estimate_tokens(m.content);
+      for (const auto& call : m.tool_calls)
+        cost += estimate_tokens(call.name + call.args.dump());
+    } while (first > 0 && history[first].role != "user");
+    if (used + cost > token_budget) break;
+    start = first;
+    used += cost;
   }
-  for (auto it = kept.rbegin(); it != kept.rend(); ++it)
-    a.messages.push_back(*it);
+  a.messages.insert(a.messages.end(), history.begin() + start, history.end());
   a.approx_tokens = used;
   return a;
 }

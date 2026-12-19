@@ -1,3 +1,4 @@
+#include "util/path.hpp"
 #include "fs/vfs.hpp"
 #include "core/hash.hpp"
 #include "core/time.hpp"
@@ -95,6 +96,9 @@ int main() {
     check(r2.err, Err::Ok, "remove dir recursive");
     assert(!vfs.exists("/dir"));
   }
+
+  check(vfs.remove("/home/..", true).err, Err::InvalidPath, "refuse normalized root");
+  assert(vfs.exists("/home/user"));
 
   // chmod
   {

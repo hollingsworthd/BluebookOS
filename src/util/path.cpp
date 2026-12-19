@@ -30,7 +30,6 @@ std::string join_path(const std::vector<std::string>& segs, bool absolute) {
 std::string normalize_path(const std::string& path) {
   if (path.empty()) return "/";
   if (path.find('\0') != std::string::npos) return "";  // InvalidPath signal
-  bool abs = !path.empty() && path[0] == '/';
   std::vector<std::string> segs = split_path(path);
   std::vector<std::string> out;
   for (const auto& s : segs) {
@@ -41,8 +40,7 @@ std::string normalize_path(const std::string& path) {
     }
     out.push_back(s);
   }
-  std::string result = join_path(out, abs);
-  return result;
+  return join_path(out);
 }
 
 std::string parent_path(const std::string& path) {

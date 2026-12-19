@@ -6,16 +6,6 @@
 
 #include <sstream>
 
-const char* KERNEL_TOOLS_JSON = nullptr;
-size_t KERNEL_TOOLS_JSON_SIZE = 0;
-static std::string g_tools_json;
-
-void kernel_tools_json_set(const char* data, size_t size) {
-  g_tools_json.assign(data, size);
-  KERNEL_TOOLS_JSON = g_tools_json.c_str();
-  KERNEL_TOOLS_JSON_SIZE = g_tools_json.size();
-}
-
 // -------- base64 --------
 static const char* b64alph = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 std::string base64_encode(const ByteVec& data) {

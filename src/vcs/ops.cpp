@@ -1,7 +1,7 @@
 #include "vcs/ops.hpp"
 #include "core/hash.hpp"
 #include "core/time.hpp"
-#include "util/path.hpp"
+#include "util/utf8.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -210,50 +210,40 @@ Err VcsOps::checkout(const std::string& ref, bool force) {
   if (get_commit(commit_id, c) != Err::Ok) return Err::NotFound;
   Tree root_tree;
   if (get_tree(c.tree, root_tree) != Err::Ok) return Err::NotFound;
-  // hard reset: clear working tree and rebuild
-  vfs_.restore_begin();
-  Err e = apply_tree(1, root_tree);
+  // Preserve the working tree if any nested object cannot be restored.
+  VFS restored;
+  restored.restore_epoch(vfs_.epoch());
+  Err e = apply_tree(restored, "/", root_tree);
   if (!is_ok(e)) return e;
+  vfs_ = std::move(restored);
   refs_.set("HEAD", commit_id);
   refs_.set("refs/heads/main", commit_id);
   index_.clear();
   return Err::Ok;
 }
 
-Err VcsOps::apply_tree(NodeId dir_id, const Tree& tree) {
-  std::string base = node_path(dir_id);
+Err VcsOps::apply_tree(VFS& target, const std::string& base, const Tree& tree) {
   for (const auto& e : tree.entries) {
     std::string path = (base == "/") ? ("/" + e.name) : (base + "/" + e.name);
     if (e.kind == NodeKind::File) {
-      ObjType t; ByteVec payload;
-      if (objects_.read(e.hash, t, payload) != Err::Ok) return Err::Io;
-      Blob b = decode_blob(payload);
-      auto r = vfs_.write(path, b.bytes, Create::May, true);
+      ObjType type;
+      ByteVec payload;
+      Err err = objects_.read(e.hash, type, payload);
+      if (!is_ok(err)) return err;
+      if (type != ObjType::Blob) return Err::Io;
+      auto r = target.write(path, payload, Create::May, true);
       if (!is_ok(r.err)) return r.err;
     } else {
-      auto r = vfs_.mkdir(path, true);
+      auto r = target.mkdir(path, true);
       if (!is_ok(r.err)) return r.err;
-      auto id_r = vfs_.resolve(path);
-      if (!is_ok(id_r.err)) return id_r.err;
-      ObjType t; ByteVec payload;
-      if (objects_.read(e.hash, t, payload) != Err::Ok) return Err::Io;
-      Tree subtree = decode_tree(payload);
-      apply_tree(id_r.value, subtree);
+      Tree subtree;
+      Err err = get_tree(e.hash, subtree);
+      if (!is_ok(err)) return err;
+      err = apply_tree(target, path, subtree);
+      if (!is_ok(err)) return err;
     }
   }
   return Err::Ok;
-}
-
-std::string VcsOps::node_path(NodeId id) const {
-  std::vector<std::string> segs;
-  NodeId cur = id;
-  while (cur != 0 && cur != 1) {
-    const Node& n = vfs_.get_node(cur);
-    segs.push_back(n.name);
-    cur = n.parent;
-  }
-  std::reverse(segs.begin(), segs.end());
-  return join_path(segs, true);
 }
 
 Err VcsOps::log(int limit, std::string& out) {
@@ -282,7 +272,7 @@ Err VcsOps::diff(const std::string& ref, const std::string& path, std::string& o
   std::ostringstream os;
   // Left tree: HEAD (or ref). Right tree: working tree.
   Hash left_head;
-  if (refs_.get("HEAD", left_head) != Err::Ok) { out = "no HEAD\n"; return Err::Ok; }
+  if (resolve_ref(ref.empty() ? "HEAD" : ref, left_head) != Err::Ok) { out = "no HEAD\n"; return Err::Ok; }
   Commit left_c;
   if (get_commit(left_head, left_c) != Err::Ok) { out = "no commit\n"; return Err::Ok; }
   Tree left_tree;
@@ -303,7 +293,7 @@ Err VcsOps::diff(const std::string& ref, const std::string& path, std::string& o
   walk(left_tree, "/");
 
   // Right (working tree) files
-  std::map<std::string, Hash> right_files;
+  std::map<std::string, const Node*> right_files;
   std::function<void(NodeId, std::string)> walk_vfs = [&](NodeId dir_id, std::string prefix) {
     auto cit = vfs_.children().find(dir_id);
     if (cit == vfs_.children().end()) return;
@@ -311,7 +301,7 @@ Err VcsOps::diff(const std::string& ref, const std::string& path, std::string& o
       const Node& n = vfs_.get_node(cid);
       if (should_skip(dir_id, n)) continue;
       std::string p = (prefix == "/") ? ("/" + n.name) : (prefix + "/" + n.name);
-      if (n.kind == NodeKind::File) right_files[p] = n.content_hash;
+      if (n.kind == NodeKind::File) right_files[p] = &n;
       else walk_vfs(cid, p);
     }
   };
@@ -330,17 +320,20 @@ Err VcsOps::diff(const std::string& ref, const std::string& path, std::string& o
       os << "+++ " << p << " (new)\n"; any = true;
     } else if (rit == right_files.end()) {
       os << "--- " << p << " (deleted)\n"; any = true;
-    } else if (lit->second != rit->second) {
+    } else if (lit->second != object_id(ObjType::Blob, rit->second->content)) {
       os << "~~~ " << p << " (modified)\n";
-      // show content diff for text files
-      auto lblob = [&](const Hash& h) -> std::string {
-        ObjType t; ByteVec pl;
-        if (objects_.read(h, t, pl) == Err::Ok) return std::string(pl.begin(), pl.end());
-        return std::string();
-      };
-      std::string lc = lblob(lit->second);
-      std::string rc = lblob(rit->second);
-      if (!lc.empty() && !rc.empty()) {
+      ObjType type;
+      ByteVec old;
+      Err err = objects_.read(lit->second, type, old);
+      if (!is_ok(err)) return err;
+      if (type != ObjType::Blob) return Err::Io;
+      const ByteVec& current = rit->second->content;
+      std::string lc(old.begin(), old.end());
+      std::string rc(current.begin(), current.end());
+      if (lc.find('\0') != std::string::npos || rc.find('\0') != std::string::npos ||
+          !is_valid_utf8(lc) || !is_valid_utf8(rc)) {
+        os << "Binary files differ\n";
+      } else {
         // simple line diff
         os << "@@ " << p << " @@\n";
         // show right content lines prefixed with +, left with -

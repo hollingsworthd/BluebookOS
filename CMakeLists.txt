@@ -93,6 +93,10 @@ if(NOT EXISTS "${SQLITE_SRC}")
                   WORKING_DIRECTORY "${THIRD_PARTY_BUILD}")
 endif()
 
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/kernel/tools.json")
+file(READ "${CMAKE_SOURCE_DIR}/src/kernel/tools.json" BLUEBOOK_TOOLS_JSON)
+configure_file(src/kernel/tools_schema.hpp.in "${CMAKE_BINARY_DIR}/generated/tools_schema.hpp" @ONLY)
+include_directories("${CMAKE_BINARY_DIR}/generated")
 include_directories(${CMAKE_SOURCE_DIR}/src)
 include_directories(
   ${imgui_DIR}
@@ -231,10 +235,15 @@ if(NOT BLUEBOOK_WASM)
   target_compile_definitions(test_prompt PRIVATE BLUEBOOK_TEST BLUEBOOK_NATIVE)
   add_test(NAME test_prompt COMMAND test_prompt)
 
-  add_executable(test_tools tests/test_tools.cpp ${CORE_SRCS} ${FS_SRCS} ${STORE_SRCS} ${VCS_SRCS} ${KERNEL_SRCS} ${PROMPT_SRCS} ${LLM_SRCS})
+  add_executable(test_tools tests/test_tools.cpp src/platform/home.cpp ${CORE_SRCS} ${FS_SRCS} ${STORE_SRCS} ${VCS_SRCS} ${KERNEL_SRCS} ${PROMPT_SRCS} ${LLM_SRCS})
   target_link_libraries(test_tools PRIVATE bluebook_sqlite pthread)
   target_compile_definitions(test_tools PRIVATE BLUEBOOK_TEST BLUEBOOK_NATIVE)
   add_test(NAME test_tools COMMAND test_tools)
+
+  # Even release builds must execute the checks and setup inside assert().
+  foreach(test IN ITEMS test_hash test_vfs test_vcs test_prompt test_tools)
+    target_compile_options(${test} PRIVATE -UNDEBUG)
+  endforeach()
 endif()
 
 # ---------------------------------------------------------------------------

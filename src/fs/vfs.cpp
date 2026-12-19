@@ -290,12 +290,13 @@ Result<Node> VFS::mkdir(const std::string& path, bool recursive) {
 
 Result<void> VFS::remove(const std::string& path, bool recursive) {
   Result<void> r;
-  if (path == "/") { r.err = Err::InvalidPath; r.msg = "refusing to remove /"; return r; }
+  if (normalize_path(path) == "/") { r.err = Err::InvalidPath; r.msg = "refusing to remove /"; return r; }
   auto id_r = resolve(path);
   if (!is_ok(id_r.err)) { r.err = id_r.err; r.msg = id_r.msg; return r; }
   NodeId id = id_r.value;
   auto it = nodes_.find(id);
   if (it == nodes_.end()) { r.err = Err::NotFound; r.msg = "not found"; return r; }
+  const NodeId pid = it->second.parent;
   if (it->second.kind == NodeKind::Dir) {
     auto cit = children_.find(id);
     bool has_children = (cit != children_.end() && !cit->second.empty());
@@ -307,7 +308,6 @@ Result<void> VFS::remove(const std::string& path, bool recursive) {
     nodes_.erase(id);
   }
   // remove from parent children
-  NodeId pid = it->second.parent;
   auto pit = children_.find(pid);
   if (pit != children_.end()) {
     auto& vec = pit->second;

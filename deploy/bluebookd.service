@@ -1,0 +1,23 @@
+[Unit]
+Description=BlueBook.os local web daemon
+Wants=local-omni.service
+After=local-omni.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/bluebook.os
+Environment="BLUEBOOK_ROOT=%h/Projects/bluebook.os"
+Environment="BLUEBOOK_HOME=%h/.bluebook"
+Environment="BLUEBOOK_LLM_URL=http://127.0.0.1:9931/v1"
+ExecStart=%h/.local/bin/bluebookd --bind 127.0.0.1 --port 9601
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

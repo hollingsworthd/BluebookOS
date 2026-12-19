@@ -13,11 +13,6 @@
 #include <string>
 #include <vector>
 
-// OpenAI tool schema (also shipped as src/kernel/tools.json).
-extern const char* KERNEL_TOOLS_JSON;
-extern size_t KERNEL_TOOLS_JSON_SIZE;
-void kernel_tools_json_set(const char* data, size_t size);
-
 class Tools {
 public:
   Tools(VFS& vfs, VcsOps& vcs, Persist& persist, LLMClient& llm,

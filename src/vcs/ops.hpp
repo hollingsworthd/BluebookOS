@@ -32,8 +32,7 @@ private:
   Err resolve_ref(const std::string& ref, Hash& out) const;
   Err get_commit(const Hash& id, Commit& out) const;
   Err get_tree(const Hash& id, Tree& out) const;
-  Err apply_tree(NodeId dir_id, const Tree& tree);   // checkout: write nodes
-  std::string node_path(NodeId id) const;
+  Err apply_tree(VFS& target, const std::string& base, const Tree& tree);
   void collect_tree_paths(const Tree& tree, NodeId dir_id,
                           std::string prefix, std::set<std::string>& out);
 

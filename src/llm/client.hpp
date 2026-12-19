@@ -8,15 +8,17 @@
 #include <string>
 #include <vector>
 
-struct ChatMessage {
-  std::string role;
-  std::string content;
-};
-
 struct ToolCall {
   std::string id;
   std::string name;
   json args;
+};
+
+struct ChatMessage {
+  std::string role;
+  std::string content;
+  std::string tool_call_id;
+  std::vector<ToolCall> tool_calls;
 };
 
 struct ChatResponse {
@@ -45,13 +47,16 @@ public:
   struct Config {
     std::string base_url = "http://127.0.0.1:9931/v1";
     std::string api_key = "local";
-    std::string model = "nemotron-3.5-super";
+    std::string model = "huihui-qwen3-omni-30b-a3b-instruct-abliterated";
     int timeout_ms = 600000;
     double temperature = 0.7;
     int max_tokens = 4096;
+
+    static Config from_environment();
+    std::string seed_toml() const;
   };
 
-  explicit LLMClient(Config cfg);
+  explicit LLMClient(Config cfg, std::unique_ptr<HttpTransport> transport = nullptr);
   LLMClient() = default;
 
   // Probe the LLM endpoint (GET {base}/models), short timeout.
@@ -68,4 +73,5 @@ public:
 
 private:
   Config cfg_;
+  std::unique_ptr<HttpTransport> transport_;
 };

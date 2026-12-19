@@ -3,8 +3,9 @@
 #include "util/utf8.hpp"
 #include "llm/sse.hpp"
 
+#include <cstdlib>
 #include <map>
-#include <sstream>
+#include <utility>
 
 namespace {
 
@@ -16,7 +17,24 @@ std::string base_url_without_trailing_slash(const std::string& base) {
 
 }  // namespace
 
-LLMClient::LLMClient(Config cfg) : cfg_(std::move(cfg)) {}
+LLMClient::Config LLMClient::Config::from_environment() {
+  Config cfg;
+  if (const char* url = std::getenv("BLUEBOOK_LLM_URL"); url && *url) cfg.base_url = url;
+  if (const char* id = std::getenv("BLUEBOOK_LLM_MODEL"); id && *id) cfg.model = id;
+  return cfg;
+}
+
+std::string LLMClient::Config::seed_toml() const {
+  // The seed is visible to VFS tools. Never copy a private credential into it.
+  return "[llm]\nbase_url = " + json(base_url).dump() + "\napi_key = \"local\"\n"
+         "model = " + json(model).dump() + "\ntimeout_ms = " + std::to_string(timeout_ms) +
+         "\ntemperature = " + json(temperature).dump() + "\nmax_tokens = " +
+         std::to_string(max_tokens) +
+         "\n\n[ui]\nwallpaper = \"/usr/share/wallpapers/Wallpaper1.png\"\ntheme = \"dark\"\n";
+}
+
+LLMClient::LLMClient(Config cfg, std::unique_ptr<HttpTransport> transport)
+    : cfg_(std::move(cfg)), transport_(std::move(transport)) {}
 
 Err LLMClient::probe() {
   // Best-effort; actual status is observed on the first real chat request.
@@ -26,11 +44,9 @@ Err LLMClient::probe() {
 Err LLMClient::chat(const std::vector<ChatMessage>& messages,
                     const std::vector<json>& tools, bool stream, bool tool_choice_auto,
                     std::function<void(const std::string&)> on_delta,
-                    std::function<void(const ToolCall&)> /*on_tool_call*/,
+                    std::function<void(const ToolCall&)> on_tool_call,
                     ChatResponse& out) {
-  out.ok = false;
-  out.text.clear();
-  out.tool_calls.clear();
+  out = {};
 
   json req;
   req["model"] = cfg_.model;
@@ -42,6 +58,12 @@ Err LLMClient::chat(const std::vector<ChatMessage>& messages,
     json jm;
     jm["role"] = m.role;
     jm["content"] = m.content;
+    if (!m.tool_call_id.empty()) jm["tool_call_id"] = m.tool_call_id;
+    for (const auto& call : m.tool_calls) {
+      jm["tool_calls"].push_back({
+          {"id", call.id}, {"type", "function"},
+          {"function", {{"name", call.name}, {"arguments", call.args.dump()}}}});
+    }
     msgs.push_back(jm);
   }
   req["messages"] = msgs;
@@ -52,92 +74,75 @@ Err LLMClient::chat(const std::vector<ChatMessage>& messages,
 
   std::string body = req.dump();
 
-  auto transport = make_http_transport();
+  if (!transport_) transport_ = make_http_transport();
   std::string url = base_url_without_trailing_slash(cfg_.base_url) + "/chat/completions";
 
   struct AccTool { std::string id; std::string name; std::string args; };
   std::map<int, AccTool> acc_tools;
 
-  // One parser persists across chunks.
-  SSEParser parser(
-      [&](const std::string& payload) {
-        try {
-          json d = json::parse(payload);
-          if (!d.contains("choices")) return;
-          for (auto& ch : d["choices"]) {
-            auto delta = ch.value("delta", json::object());
-            if (delta.contains("content")) {
-              std::string t = delta["content"].get<std::string>();
-              if (!t.empty()) {
-                out.text += t;
-                if (on_delta) on_delta(t);
-              }
-            }
-            if (delta.contains("tool_calls")) {
-              for (auto& tc : delta["tool_calls"]) {
-                int idx = tc.value("index", 0);
-                auto& at = acc_tools[idx];
-                if (tc.contains("id")) at.id = tc["id"].get<std::string>();
-                if (tc.contains("function")) {
-                  auto& f = tc["function"];
-                  if (f.contains("name")) at.name = f["name"].get<std::string>();
-                  if (f.contains("arguments")) at.args += f["arguments"].get<std::string>();
-                }
-              }
-            }
-          }
-        } catch (...) {}
-      },
-      []() {});
+  // A tool call may span multiple events, including events with null content.
+  bool malformed = false;
+  bool complete = !stream;
+  auto consume = [&](const std::string& payload) {
+    try {
+      auto response = json::parse(payload);
+      auto& choices = response.at("choices");
+      if (choices.empty()) return;  // Optional usage event.
+      auto& choice = choices.at(0);
+      auto& message = choice.at(stream ? "delta" : "message");
+      if (choice["finish_reason"].is_string()) complete = true;
+      if (message["content"].is_string()) {
+        auto text = message["content"].get<std::string>();
+        out.text += text;
+        if (on_delta && !text.empty()) on_delta(text);
+      }
+      int position = 0;
+      for (auto& call : message["tool_calls"]) {
+        auto& acc = acc_tools[call.value("index", position++)];
+        if (call["id"].is_string()) acc.id = call["id"].get<std::string>();
+        auto& fn = call["function"];
+        if (fn["name"].is_string()) acc.name += fn["name"].get<std::string>();
+        if (fn["arguments"].is_string()) acc.args += fn["arguments"].get<std::string>();
+        else if (fn["arguments"].is_object()) acc.args += fn["arguments"].dump();
+        else if (!fn["arguments"].is_null()) malformed = true;
+      }
+    } catch (const json::exception&) {
+      malformed = true;
+    }
+  };
 
-  Err e = transport->post(
+  SSEParser parser(consume, [&] { complete = true; });
+  std::string raw;
+  Err e = transport_->post(
       url,
       {{"Authorization", "Bearer " + cfg_.api_key},
        {"Content-Type", "application/json"},
-       {"Accept", "text/event-stream"}},
+       {"Accept", stream ? "text/event-stream" : "application/json"}},
       body,
       [&](const char* data, size_t len) {
-        if (!stream) {
-          out.text.append(data, len);
-          return;
-        }
-        parser.feed(data, len);
+        if (stream) parser.feed(data, len);
+        else raw.append(data, len);
       });
-  parser.flush();
+  out.http_status = transport_->last_status();
   if (!is_ok(e)) { out.error = "transport error"; return e; }
+  if (stream) parser.flush();
+  else consume(raw);
 
-  if (!stream) {
-    try {
-      json resp = json::parse(out.text);
-      if (resp.contains("choices") && !resp["choices"].empty()) {
-        auto& msg = resp["choices"][0]["message"];
-        if (msg.contains("content")) out.text = msg["content"].get<std::string>();
-        if (msg.contains("tool_calls")) {
-          for (auto& tc : msg["tool_calls"]) {
-            ToolCall call;
-            call.id = tc.value("id", "");
-            call.name = tc.value("function", json::object()).value("name", "");
-            call.args = tc.value("function", json::object()).value("arguments", json::object());
-            out.tool_calls.push_back(call);
-          }
-        }
-      }
-      out.ok = true;
-    } catch (const std::exception& ex) {
-      out.error = "parse error: " + std::string(ex.what());
-      return Err::Http;
-    }
-  } else {
-    out.ok = true;
-    for (auto& kv : acc_tools) {
-      ToolCall call;
-      call.id = kv.second.id;
-      call.name = kv.second.name;
-      if (!kv.second.args.empty()) {
-        try { call.args = json::parse(kv.second.args); } catch (...) {}
-      }
-      out.tool_calls.push_back(call);
-    }
+  if (malformed || !complete || (out.text.empty() && acc_tools.empty())) {
+    out.error = "invalid or incomplete chat response";
+    return Err::Llm;
   }
+  for (const auto& [index, acc] : acc_tools) {
+    auto args = acc.args.empty() ? json::object() : json::parse(acc.args, nullptr, false);
+    if (!args.is_object() || acc.id.empty() || acc.name.empty()) {
+      out.error = "invalid tool call";
+      out.tool_calls.clear();
+      return Err::Llm;
+    }
+    out.tool_calls.push_back({acc.id, acc.name, std::move(args)});
+  }
+  if (on_tool_call)
+    for (const auto& call : out.tool_calls) on_tool_call(call);
+  out.ok = true;
   return Err::Ok;
 }
