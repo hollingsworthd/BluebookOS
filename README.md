@@ -81,7 +81,7 @@ systemctl --user restart bluebookd.service
 python3 -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:9601/health", timeout=5).read().decode())'
 ```
 
-The daemon listens on the Linux loopback address only. To use it from a workstation, keep this SSH tunnel open and visit [BlueBook.os](http://127.0.0.1:9601). Replace the hostname for a different Linux host.
+The daemon listens on Linux loopback. For direct browser access from a trusted network, enable the [private LAN listener](#private-lan-access). For access over SSH, keep this tunnel open and visit [BlueBook.os](http://127.0.0.1:9601). Replace the hostname for a different Linux host.
 
 ```sh
 ssh -N -L 9601:127.0.0.1:9601 linux-host
@@ -96,6 +96,36 @@ ssh -6 -N -L '[::1]:9601:127.0.0.1:9601' linux-host
 The health route checks the daemon. To check the model as well, enter `info` and then ask the kernel to read `/etc/hostname` with `fs_read`. Compare its answer with `cat /etc/hostname`. The first response may take longer while the model loads. If chat fails, check `local-omni.service` and its model list before restarting the web daemon.
 
 To switch providers, set `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` in a `[Service]` drop-in using `systemctl --user edit bluebookd.service`, then restart the daemon and verify `info`. To roll back an upgrade, restore the prior binary and unit, reload the user manager and restart only `bluebookd.service`. Keep the shared model service and the BlueBook home directory intact.
+
+### Private LAN access
+
+Open `https://<hostname>.local:9601/` on the trusted LAN. HTTP on the same port redirects to HTTPS. The optional [user service](deploy/bluebook-lan.service) runs nginx separately from `bluebookd`. The original loopback URL and SSH tunnel continue to work.
+
+**Every device on the allowed subnets can read and change the same BlueBook session and virtual files without a login.** Choose only trusted subnets. The listener checks the hostname and browser origin and keeps the raw `/v1` model proxy on loopback.
+
+Use Python 3.9+, iproute2 and an nginx build with HTTPS support. Install nginx as `~/.local/bin/bluebook-nginx` or link that path to a maintained system binary. On Ubuntu you can extract the package without root privileges. Repeat the extraction when nginx updates are available.
+
+```sh
+(cd "$(mktemp -d)" && apt-get download nginx && dpkg-deb -x nginx_*.deb pkg &&
+    install -Dm755 pkg/usr/sbin/nginx "$HOME/.local/bin/bluebook-nginx")
+```
+
+Use an mDNS hostname and a server certificate for that name issued by a CA your clients trust. Replace the example hostname, networks and certificate paths below. Specify one or more private IPv4 or IPv6 ULA subnets. Keep the key readable only by the service account.
+
+```sh
+cd ~/Projects/bluebook.os
+lan="$HOME/.config/bluebook/lan"
+install -d -m700 "$lan"
+printf '%s\n' 'book.local 192.168.1.0/24 fd00:1::/64' > "$lan/network"
+ln -s /path/to/server.crt "$lan/server.crt"
+ln -s /path/to/server.key "$lan/server.key"
+install -Dm644 deploy/bluebook-lan.service "$HOME/.config/systemd/user/bluebook-lan.service"
+systemctl --user daemon-reload
+systemctl --user enable --now bluebook-lan.service
+BLUEBOOK_LAN_TEST_HOST=book.local BLUEBOOK_LAN_TEST_CA=/path/to/ca.crt python3 -B tests/test_lan.py
+```
+
+The service checks for address and certificate changes every minute. To restore loopback-only access, run `systemctl --user disable --now bluebook-lan.service`. The daemon, model service and data directory stay in place.
 
 -----
 

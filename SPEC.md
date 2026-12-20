@@ -630,7 +630,9 @@ First frame: `FS.mkdir('/bluebook'); FS.mount(IDBFS, {}, '/bluebook'); FS.syncfs
 
 ### 15.3 `bluebookd`
 
-The [Linux user service](deploy/bluebookd.service) starts `~/.local/bin/bluebookd --bind 127.0.0.1 --port 9601` with `BLUEBOOK_ROOT=~/Projects/bluebook.os` and `BLUEBOOK_HOME=~/.bluebook`. It requests `local-omni.service` for the loopback model endpoint. Remote clients connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
+The [Linux user service](deploy/bluebookd.service) starts `~/.local/bin/bluebookd --bind 127.0.0.1 --port 9601` with `BLUEBOOK_ROOT=~/Projects/bluebook.os` and `BLUEBOOK_HOME=~/.bluebook`. It requests `local-omni.service` for the loopback model endpoint. Remote clients can connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
+
+The optional [private LAN listener](README.md#private-lan-access) serves the web shell over HTTPS on port 9601. It binds only configured private interface addresses and accepts clients from the selected subnets. It forwards the shell page, wallpaper, health check and web shell API. Browser input requires same-origin JSON. The raw model routes remain local.
 
 The daemon serves these routes.
 
