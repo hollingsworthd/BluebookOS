@@ -6,6 +6,7 @@
 #include "core/log.hpp"
 
 #include <httplib.h>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -43,7 +44,7 @@ bool write_launcher(int port, const std::string& secret) {
     unlink(temp.c_str());
     return false;
   }
-  LOG_INFO("Open " + file + " for Host access and LAN approvals");
+  LOG_INFO("Open " + file + " for Host access and LAN session management");
   return true;
 }
 
@@ -54,13 +55,13 @@ void send(httplib::Response& res, int code, const json& body) {
 
 struct Session {
   Pty terminal;
-  std::string address, origin, pending, token;
-  int cols, rows;
-  bool approved = false, reading = false;
+  std::string address, origin, token;
+  bool reading = false;
   Clock::time_point expires;
 };
 
 class HostSessions {
+  const std::string lan_terminal;
   std::mutex mutex;
   std::condition_variable wake;
   std::unordered_map<std::string, Session> sessions;
@@ -74,6 +75,8 @@ class HostSessions {
   }};
 
 public:
+  explicit HostSessions(const std::string& gateway) : lan_terminal(gateway) {}
+
   ~HostSessions() {
     {
       std::lock_guard lock(mutex);
@@ -89,72 +92,56 @@ public:
     const auto type = body.at("type").get<std::string>();
     const bool local = address.empty();
     std::unique_lock lock(mutex);
-    if (type == "visitors" || type == "allow" || type == "deny") {
-      if (!local) return fail(403, "Only the host can approve connections");
+    if (type == "visitors" || type == "deny") {
+      if (!local) return fail(403, "Only the owner can manage sessions");
       if (type == "visitors") {
         auto visitors = json::array();
         for (const auto& [id, s] : sessions) {
           if (!s.address.empty())
-            visitors.push_back({{"id", id}, {"address", s.address}, {"active", s.approved}});
+            visitors.push_back({{"id", id}, {"address", s.address}});
         }
         return send(res, 200, {{"visitors", visitors}});
       }
       auto it = sessions.find(body.at("id").get<std::string>());
-      if (it == sessions.end() || it->second.address.empty()) return fail(410, "Request expired");
-      if (type == "deny") sessions.erase(it);
-      else it->second.approved = true;
+      if (it == sessions.end() || it->second.address.empty()) return fail(410, "Session ended");
+      sessions.erase(it);
+      wake.notify_all();
       res.status = 204;
       return;
     }
 
-    auto session = sessions.end();
     if (type == "open") {
-      if (sessions.size() >= 20) return fail(429, "Too many requests");
-      auto cols = body.at("cols").get<int>();
-      auto rows = body.at("rows").get<int>();
-      session = sessions.try_emplace(ticket()).first;
-      auto& s = session->second;
+      if (!local && lan_terminal.empty()) return fail(403, "LAN terminal unavailable");
+      if (sessions.size() >= 4) return fail(429, "Four host terminals are already open");
+      const int cols = body.at("cols").get<int>();
+      const int rows = body.at("rows").get<int>();
+      auto [it, created] = sessions.try_emplace(ticket());
+      if (!created) return fail(503, "Could not create terminal");
+      auto& s = it->second;
       s.address = address;
       s.origin = origin;
-      s.cols = cols;
-      s.rows = rows;
-      s.expires = Clock::now() + 90s;
-      if (!local) s.pending = ticket();
-      if (!local) return send(res, 202, {{"pending", s.pending}});
-    } else {
-      const auto pending = body.value("pending", "");
-      const auto token = body.value("token", "");
-      for (auto& [id, s] : sessions) {
-        if (s.address != address || s.origin != origin || s.expires <= Clock::now()) continue;
-        if ((!pending.empty() && (type == "status" || type == "close") && s.pending == pending) ||
-            (!token.empty() && type != "status" && s.token == token)) {
-          session = sessions.find(id);
-          break;
-        }
-      }
-      if (session == sessions.end()) return fail(410, "Host session ended or request expired");
-    }
-
-    auto& s = session->second;
-    const auto id = session->first;
-    if (type == "open" || type == "status") {
-      if (!local && !s.approved) return send(res, 202, {{"pending", s.pending}});
-      int active = 0;
-      for (auto& [key, other] : sessions) active += other.terminal.running();
-      if (active >= 4) {
-        sessions.erase(id);
-        return fail(429, "Four host terminals are already open");
-      }
-      auto started = s.terminal.start(s.cols, s.rows);
+      // No request field can select the executable. LAN input always goes
+      // to the configured isolation gateway, including on startup failure.
+      auto started = local ? s.terminal.start(cols, rows)
+                           : s.terminal.start_visitor(cols, rows, lan_terminal);
       if (!is_ok(started.err)) {
-        sessions.erase(id);
+        sessions.erase(it);
         return fail(500, started.msg);
       }
-      s.pending.clear();
       s.token = ticket();
       s.expires = Clock::now() + 60s;
       return send(res, 200, {{"token", s.token}});
     }
+
+    const auto token = body.value("token", "");
+    const auto session = std::find_if(sessions.begin(), sessions.end(), [&](const auto& pair) {
+      const auto& s = pair.second;
+      return !token.empty() && s.token == token && s.address == address &&
+             s.origin == origin && s.expires > Clock::now();
+    });
+    if (session == sessions.end()) return fail(410, "Host session ended");
+    auto& s = session->second;
+    const auto id = session->first;
     res.status = 204;
     if (type == "close") {
       sessions.erase(id);
@@ -207,13 +194,13 @@ public:
 };
 }  // namespace
 
-void register_host_sessions(httplib::Server& server, int port) {
+void register_host_sessions(httplib::Server& server, int port, const std::string& lan_terminal) {
   const auto owner = ticket();
   if (!write_launcher(port, owner)) {
     LOG_ERROR("Could not create a private owner launcher. Host access disabled.");
     return;
   }
-  auto pool = std::make_shared<HostSessions>();
+  auto pool = std::make_shared<HostSessions>(lan_terminal);
   server.Post("/api/pty", [pool, port, owner](const httplib::Request& req, httplib::Response& res) {
     res.set_header("Cache-Control", "no-store");
     const auto host = req.get_header_value("Host");

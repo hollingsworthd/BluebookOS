@@ -6,6 +6,9 @@
 
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
+#ifdef BLUEBOOKOS_WASM
+#include <emscripten.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -16,6 +19,19 @@ namespace {
 ImFont* mono = nullptr;
 bool expanded = false;
 constexpr int no_match = -100000;
+
+bool lan_terminal() {
+#ifdef BLUEBOOKOS_WASM
+  static const bool lan = EM_ASM_INT({
+    const host = location.hostname;
+    return location.protocol === "https:" && host !== "127.0.0.1" &&
+           host !== "localhost" && host !== "[::1]";
+  });
+  return lan;
+#else
+  return false;
+#endif
+}
 
 struct Tab {
   TerminalEmulator shell;
@@ -42,6 +58,11 @@ struct Tab {
     if (!is_ok(result.err)) { shell.line(result.msg); return; }
     host = std::make_unique<TerminalEmulator>(shell.cols, shell.rows);
     reset_view();
+  }
+
+  void request_host() {
+    if (lan_terminal()) open();
+    else ImGui::OpenPopup("Enable host access?");
   }
 
   void close() {
@@ -318,7 +339,7 @@ void prompt(UiContext& ctx, Tab& tab) {
   if (tab.history.size() > 256) tab.history.pop_front();
   tab.reset_view();
   if (line == "attach") {
-    ImGui::OpenPopup("Enable host access?");
+    tab.request_host();
     return;
   }
   tab.shell.line("\x1b[38;2;255;108;169mBluebookOS:" + ctx.kernel.session().cwd + "$ \x1b[0m" + line);
@@ -349,9 +370,10 @@ void toolbar(Tab& tab, float& font_size) {
   ImGui::PushStyleColor(ImGuiCol_Button, attached ? IM_COL32(183, 69, 29, 255) : IM_COL32(57, 57, 76, 255));
   if (button(attached ? (running ? "Host on | Close" : "Ended | Return") : "Host off",
              attached ? "Close host session and return to BluebookOS (Ctrl+Shift+D)" :
+             lan_terminal() ? "Send input to an isolated session on this server and see live output" :
                         "Open a terminal on the host machine")) {
     if (attached) tab.close();
-    else ImGui::OpenPopup("Enable host access?");
+    else tab.request_host();
   }
   ImGui::PopStyleColor();
   if (tab.host && control() && ImGui::GetIO().KeyShift && pressed(ImGuiKey_D) && ImGui::IsWindowFocused())
@@ -385,7 +407,7 @@ void toolbar(Tab& tab, float& font_size) {
   if (ImGui::BeginPopup("Terminal help")) {
     ImGui::TextUnformatted("BluebookOS commands");
     ImGui::Separator();
-    ImGui::TextUnformatted("help        List commands\nask TEXT    Send a chat message\nUp / Down   Recall commands\nattach      Request a host session");
+    ImGui::TextUnformatted("help        List commands\nask TEXT    Send a chat message\nUp / Down   Recall commands\nattach      Open a host session");
     ImGui::Spacing();
     ImGui::TextUnformatted("Terminal shortcuts");
     ImGui::Separator();

@@ -9,10 +9,11 @@ WorkingDirectory=%h/Projects/BluebookOS
 Environment="BLUEBOOKOS_ROOT=%h/Projects/BluebookOS"
 Environment="BLUEBOOKOS_HOME=%h/.bluebookos"
 Environment="BLUEBOOKOS_LLM_URL=http://127.0.0.1:9931/v1"
-ExecStart=%h/.local/bin/bluebookosd --bind 127.0.0.1 --port 9601 --www build/native/web
+ExecStart=%h/.local/bin/bluebookosd --bind 127.0.0.1 --port 9601 --www build/native/web --lan-terminal %h/Projects/BluebookOS/deploy/bluebookos-guest
 UMask=0077
 NoNewPrivileges=yes
-RestrictAddressFamilies=AF_UNIX AF_INET
+# Bubblewrap uses route netlink to initialize the guest's private loopback.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
 LimitCORE=0
 StandardOutput=null
 StandardError=null

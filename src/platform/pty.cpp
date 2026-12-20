@@ -51,16 +51,30 @@ Pty::Pty() = default;
 Pty::~Pty() { close(); }
 
 Result<void> Pty::start(int cols, int rows) {
-  close();
   const char* path = program.empty() ? std::getenv("SHELL") : program.c_str();
   if (!path || !*path) path = "/bin/sh";
+  return spawn(cols, rows, path, false);
+}
+
+Result<void> Pty::start_visitor(int cols, int rows, const std::string& gateway) {
+  if (gateway.empty()) return {Err::InvalidPath, "No LAN terminal configured"};
+  return spawn(cols, rows, gateway.c_str(), true);
+}
+
+Result<void> Pty::spawn(int cols, int rows, const char* path, bool visitor) {
+  close();
   if (*path != '/' || access(path, X_OK) != 0)
     return {Err::InvalidPath, "Choose an executable with --terminal /absolute/path"};
 
   // Prepare all allocations before forking in a multi-threaded application.
   std::vector<char*> env;
+  char safe_path[] = "PATH=/usr/bin:/bin";
+  if (visitor) env.push_back(safe_path);
   for (auto p = environ; *p; ++p) {
     std::string_view var(*p);
+    // The gateway uses the user service manager to bound each session.
+    // No credentials, SSH agent or model settings should reach it.
+    if (visitor && !var.starts_with("XDG_RUNTIME_DIR=")) continue;
     if (!var.starts_with("TERM=") && !var.starts_with("COLORTERM=") &&
         !var.starts_with("LINES=") && !var.starts_with("COLUMNS=")) env.push_back(*p);
   }

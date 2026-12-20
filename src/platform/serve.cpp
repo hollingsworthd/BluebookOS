@@ -107,7 +107,7 @@ Err Daemon::start(const DaemonCfg& cfg) {
     LOG_ERROR("Could not bind daemon port");
     return Err::Io;
   }
-  if (cfg.bind == "127.0.0.1") register_host_sessions(svr, cfg.port);
+  if (cfg.bind == "127.0.0.1") register_host_sessions(svr, cfg.port, cfg.lan_terminal);
   svr.set_default_headers({{"X-Frame-Options", "DENY"}, {"X-Content-Type-Options", "nosniff"}});
   svr.set_read_timeout(600, 0);
   svr.set_write_timeout(600, 0);

@@ -128,8 +128,10 @@ function update() {
   byId('host').disabled = !canAttach || active.busy;
   byId('host').setAttribute('aria-pressed', host);
   byId('host').title = !canAttach ? 'Host requires HTTPS or loopback' :
-    host ? 'End host session (Ctrl Shift D)' : 'Enable host access';
-  byId('status').textContent = host ? 'Host access on' : active.busy ? 'Working…' : 'BluebookOS';
+    host ? 'End host session (Ctrl Shift D)' : loopback ? 'Enable host access' :
+    'Send input to an isolated session on this server and see live output';
+  byId('status').textContent = host ? 'Host access on' : active.opening ? 'Connecting…' :
+    active.busy ? 'Working…' : 'BluebookOS';
   byId('new').disabled = sessions.length >= 4;
   byId('run').disabled = active.busy;
   cmd.readOnly = active.busy;
@@ -138,7 +140,7 @@ function update() {
     tab.label.textContent = (tab.host ? 'Host ' : 'Terminal ') + tab.id;
     tab.el.classList.toggle('active', tab === active);
     tab.el.classList.toggle('host', !!tab.host);
-    tab.close.disabled = tab.busy || sessions.length === 1;
+    tab.close.disabled = (tab.busy && !tab.opening) || sessions.length === 1;
     tab.book.node.hidden = tab !== active || !!tab.host;
     if (tab.host) tab.host.node.hidden = tab !== active;
   }
@@ -161,7 +163,7 @@ function newTab() {
   if (sessions.length >= 4) return;
   const tab = {id:nextId++, el:document.createElement('div'), book:screen(false),
     label:document.createElement('span'), close:document.createElement('button'),
-    history:[], position:0, input:'', draft:'', busy:false, host:null};
+    history:[], position:0, input:'', draft:'', busy:false, opening:null, host:null};
   const select = document.createElement('button');
   select.append(icon('terminal'), tab.label);
   select.onclick = () => activate(tab);
@@ -171,7 +173,7 @@ function newTab() {
   tab.close.append(icon('close'));
   tab.close.onclick = () => {
     if (tab.host && !window.confirm('End this host session and close the tab?')) return;
-    if (tab.host) disconnect(tab);
+    disconnect(tab);
     const index = sessions.indexOf(tab);
     sessions.splice(index, 1);
     if (tab === active) activate(sessions[Math.max(0, index - 1)]);
@@ -302,8 +304,7 @@ async function pty(body, candidate = owner) {
     // Ignore late failures from a session that predated a fresh owner file.
     if (owner === key) {
       rememberOwner('');
-      byId('lan').classList.remove('pending');
-      byId('requests').textContent = '';
+      byId('visitor-count').textContent = '';
     }
     throw ownerRequired;
   }
@@ -364,6 +365,11 @@ ownerFile.onchange = async () => {
 };
 
 function disconnect(tab, message = 'Host session ended') {
+  if (tab.opening) {
+    tab.opening = null;
+    tab.busy = false;
+    update();
+  }
   const host = tab.host;
   if (!host) return;
   tab.host = null;
@@ -421,56 +427,39 @@ function startHost(tab, token) {
     focus();
   }
 }
-const waiting = byId('waiting');
-let pending;
-function cancelRequest() {
-  if (!pending) return;
-  pty({type:'close', pending}).catch(() => {});
-  pending = null;
-}
-waiting.onclose = cancelRequest;
 async function openHost(tab) {
+  const attempt = tab.opening = {};
   tab.busy = true;
   update();
   try {
     const {cols, rows} = tab.book.term;
     const opened = await pty({type:'open', cols, rows});
-    let data = await opened.json();
-    if (opened.status === 202) {
-      pending = data.pending;
-      byId('server').textContent = 'http://localhost:' + (location.port || 9601);
-      waiting.showModal();
-      const deadline = Date.now() + 90000;
-      while (waiting.open && Date.now() < deadline) {
-        await new Promise(done => setTimeout(done, 1000));
-        if (!waiting.open) return;
-        const response = await pty({type:'status', pending});
-        if (response.status === 202) continue;
-        data = await response.json();
-        if (!waiting.open) {
-          if (data.token) pty({type:'close', token:data.token}).catch(() => {});
-          return;
-        }
-        pending = null;
-        break;
-      }
+    const {token} = await opened.json();
+    if (typeof token !== 'string' || !token) throw new Error('Missing terminal session token');
+    // The tab may have closed or started another connection during the fetch.
+    if (tab.opening !== attempt) {
+      pty({type:'close', token}).catch(() => {});
+      return;
     }
-    if (!data.token) throw new Error('No host approval received');
-    startHost(tab, data.token);
+    startHost(tab, token);
   } catch (error) {
+    if (tab.opening !== attempt) return;
     if (error === ownerRequired && tab === active) verifyOwner(confirmAccess);
     else print(tab.book.term, 'Host access failed. ' + error.message);
   } finally {
-    if (waiting.open) waiting.close();
-    tab.busy = false;
-    update();
-    if (tab === active) focus();
+    if (tab.opening === attempt) {
+      tab.opening = null;
+      tab.busy = false;
+      update();
+      if (tab === active) focus();
+    }
   }
 }
 function requestHost() {
   if (active.host) return disconnect(active);
   if (!canAttach) return note('Host access requires HTTPS or loopback.');
   if (active.busy) return;
+  if (!loopback) return openHost(active);
   verifyOwner(confirmAccess);
 }
 function confirmAccess() {
@@ -482,8 +471,7 @@ confirmHost.onclose = () => {
   else focus();
 };
 window.addEventListener('pagehide', () => {
-  cancelRequest();
-  for (const tab of sessions) if (tab.host) disconnect(tab);
+  for (const tab of sessions) disconnect(tab);
 });
 
 let refreshing = false;
@@ -498,35 +486,28 @@ async function visitors() {
   const list = byId('visitors');
   try {
     const data = await (await pty({type:'visitors'})).json();
-    const pendingCount = data.visitors.filter(v => !v.active).length;
-    byId('lan').classList.toggle('pending', pendingCount > 0);
-    byId('requests').textContent = pendingCount || '';
+    byId('visitor-count').textContent = data.visitors.length || '';
     if (!byId('access').open) return;
     list.replaceChildren();
-    if (!data.visitors.length) list.textContent = 'No pending or active visitors.';
+    if (!data.visitors.length) list.textContent = 'No connected visitors.';
     for (const visitor of data.visitors) {
       const row = document.createElement('div');
       row.className = 'row';
       const label = document.createElement('span');
       label.className = 'grow';
-      label.textContent = visitor.address + (visitor.active ? ' · Connected' : ' · Waiting');
-      row.append(label);
-      function action(type, text) {
-        const button = document.createElement('button');
-        button.textContent = text;
-        button.onclick = async () => {
-          button.disabled = true;
-          try { await pty({type, id:visitor.id}); }
-          catch (error) {
-            if (error === ownerRequired) return recoverAccess();
-            note(error.message);
-          }
-          visitors();
-        };
-        row.append(button);
-      }
-      if (!visitor.active) action('allow', 'Allow');
-      action('deny', visitor.active ? 'Disconnect' : 'Deny');
+      label.textContent = visitor.address;
+      const button = document.createElement('button');
+      button.textContent = 'Disconnect';
+      button.onclick = async () => {
+        button.disabled = true;
+        try { await pty({type:'deny', id:visitor.id}); }
+        catch (error) {
+          if (error === ownerRequired) return recoverAccess();
+          note(error.message);
+        }
+        visitors();
+      };
+      row.append(label, button);
       list.append(row);
     }
   } catch (error) {

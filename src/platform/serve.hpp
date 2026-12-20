@@ -13,6 +13,7 @@ struct DaemonCfg {
   LLMClient::Config llm = LLMClient::Config::from_environment();
   std::string www_root;
   std::string assets_root;
+  std::string lan_terminal;
   VFS* vfs = nullptr;
   Kernel* kernel = nullptr;
   Persist* persist = nullptr;

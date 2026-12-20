@@ -618,7 +618,7 @@ First frame: `FS.mkdir('/bluebookos'); FS.mount(IDBFS, {}, '/bluebookos'); FS.sy
 
 ### 15.3 `bluebookosd`
 
-The [Linux user service](deploy/bluebookosd.service) starts `~/.local/bin/bluebookosd --bind 127.0.0.1 --port 9601 --www build/native/web` with `BLUEBOOKOS_ROOT=~/Projects/BluebookOS` and `BLUEBOOKOS_HOME=~/.bluebookos`. It requests `local-omni.service` for the loopback model endpoint. Remote clients can connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
+The [Linux user service](deploy/bluebookosd.service) starts `~/.local/bin/bluebookosd --bind 127.0.0.1 --port 9601 --www build/native/web --lan-terminal ~/Projects/BluebookOS/deploy/bluebookos-guest` with `BLUEBOOKOS_ROOT=~/Projects/BluebookOS` and `BLUEBOOKOS_HOME=~/.bluebookos`. It requests `local-omni.service` for the loopback model endpoint. Remote clients can connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
 
 The optional [private LAN listener](README.md#private-lan-access) serves the web shell over HTTPS on port 9601. It binds only configured private interface addresses and accepts clients from the selected subnets. It forwards the shell page, wallpaper, health check and web shell API. Browser input requires same-origin JSON. The raw model routes remain local.
 
@@ -629,7 +629,7 @@ The daemon serves these routes.
 - `GET /v1/*` and `POST /v1/*` — proxy to the loopback LLM
 - `GET /api/state`, `GET /api/ls`, `GET /api/read` — web shell state and virtual files
 - `POST /api/input` defaults to `mode: "terminal"` for program execution and accepts `mode: "chat"` for dialog. Terminal requests can include dimensions, cwd and epoch to avoid retransmitting unchanged file listings.
-- `POST /api/pty` on the loopback daemon handles open, status, input, output, resize, close, visitor listing, approval and revocation. Only the [private LAN listener](deploy/bluebookos-lan.conf) forwards a visitor identity, with replaced headers. Host controls require the local owner launcher. Reject cross-origin requests. Keep all PTY state and authorization out of model requests and the VFS.
+- `POST /api/pty` on the loopback daemon handles open, input, output, resize, close, visitor listing and disconnection. Only the [private LAN listener](deploy/bluebookos-lan.conf) forwards a visitor identity, with replaced headers. Require the local owner launcher for the owner shell and for managing other sessions. LAN clients open a new isolated process directly. Bind its session token to the visitor address and origin. Reject cross-origin requests. Keep all PTY state and authorization out of model requests and the VFS.
 
 ### 15.4 Embedded assets
 
@@ -707,7 +707,7 @@ Native: `$BLUEBOOKOS_HOME/kernel.log` plus stderr. WASM: ring in inspector, also
 - WASM has no host FS besides IDBFS `/bluebookos`.
 - LLM URL is user config. Default is localhost.
 - Do not eval model-produced C++ in-process in v1. Generated `main.cpp` is stored as text. Running it is out of scope until a later WASM compile step.
-- Host is an explicit, separate terminal mode running a real executable as the current account. Only the local owner can approve HTTPS visitors. Each visitor gets a separate PTY. Self-signed LAN HTTPS requires certificate verification by the operator. No pairing code is required.
+- Host proxies input and terminal output between the client and a real process on the server. Local owners can run their own shell. Each LAN tab opens an isolated PTY immediately, without a pairing code or operator interaction. Give guests private temporary storage, read-only system tools and no owner credentials or external network access. If isolation fails, end the session. Verify the private LAN certificate.
 
 ## 21. Testing (minimum)
 

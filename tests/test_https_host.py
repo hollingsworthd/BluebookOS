@@ -1,4 +1,4 @@
-"""Run the deployed HTTPS proxy and PTY approval flow entirely on loopback.
+"""Run the deployed HTTPS proxy and direct visitor PTYs entirely on loopback.
 
 python3 tests/test_https_host.py [path/to/bluebookosd]
 Set BLUEBOOKOS_NGINX to an nginx build with the HTTP SSL module.
@@ -121,7 +121,7 @@ def check_https(binary, tmp):
         return request("/api/pty", status, body)
 
     daemon = [binary, "--bind", "127.0.0.1", "--port", str(port), "--terminal", "/bin/cat",
-              "--llm", "http://127.0.0.1:1/v1"]
+              "--lan-terminal", "/bin/cat", "--llm", "http://127.0.0.1:1/v1"]
     env = dict(os.environ, BLUEBOOKOS_ROOT=str(ROOT), BLUEBOOKOS_HOME=str(tmp / "home"))
     nginx = [NGINX, "-e", "stderr", "-p", tmp, "-c", "nginx.conf"]
     with server(daemon, lambda: request("/health", 200, local=True), env=env), \
@@ -154,45 +154,44 @@ def check_https(binary, tmp):
         request("/api/pty", 415, {}, headers={"Content-Type": "text/plain"})
 
         assert host(200, type="visitors")["visitors"] == []
-        # nginx supplies the source address itself, even when a client sends
-        # a conflicting header. Only the local daemon grants or revokes access.
-        opened = request("/api/pty", 202, opening, headers={"X-BluebookOS-Client": "127.0.0.1"})
-        assert "token" not in opened
-        pending = opened["pending"]
-        visitor(202, type="status", pending=pending)
-        visitor(410, type="input", token=pending, data="pending\n")
+        # Even the actual owner key cannot grant management rights through nginx.
+        forged = {"X-BluebookOS-Client": "127.0.0.1", "X-BluebookOS-Owner": owner}
+        local = host(200, **opening)["token"]
+        opened = request("/api/pty", 200, opening, headers=forged)
+        assert set(opened) == {"token"} and opened["token"]
+        token = opened["token"]
+        assert token != local
         entry, = host(200, type="visitors")["visitors"]
-        assert entry["address"] == "::1" and not entry["active"]
+        assert set(entry) == {"id", "address"} and entry["address"] == "::1"
+        assert entry["id"] and entry["id"] != token
         visitor(403, type="visitors")
-        visitor(403, type="allow", id=entry["id"])
         visitor(403, type="deny", id=entry["id"])
-        host(204, type="deny", id=entry["id"])
-        visitor(410, type="status", pending=pending)
-
-        pending = visitor(202, **opening)["pending"]
-        entry, = host(200, type="visitors")["visitors"]
-        host(204, type="allow", id=entry["id"])
-        token = visitor(200, type="status", pending=pending)["token"]
-        visitor(410, type="status", pending=pending)
+        request("/api/pty", 403, {"type": "visitors"}, headers=forged)
+        request("/api/pty", 403, {"type": "deny", "id": entry["id"]}, headers=forged)
+        request("/api/pty", 410, {"type": "read", "token": local}, headers=forged)
         host(410, type="read", token=token)
         visitor(204, type="input", token=token, data="HTTPS PTY\n")
         assert b"HTTPS PTY" in visitor(200, type="read", token=token)
+
+        # Two tabs sharing an address have independent PTYs and lifetimes.
+        second = visitor(200, **opening)["token"]
+        assert second not in (token, local)
+        assert len(host(200, type="visitors")["visitors"]) == 2
         host(204, type="deny", id=entry["id"])
         visitor(410, type="read", token=token)
+        remaining, = host(200, type="visitors")["visitors"]
+        assert remaining["id"] != entry["id"] and remaining["address"] == "::1"
+        visitor(204, type="input", token=second, data="second tab\n")
+        output = visitor(200, type="read", token=second)
+        assert b"second tab" in output and b"HTTPS PTY" not in output
+        visitor(204, type="close", token=second)
+        visitor(410, type="read", token=second)
         assert host(200, type="visitors")["visitors"] == []
-
-        # An approved visitor can also end their own connection.
-        pending = visitor(202, **opening)["pending"]
-        entry, = host(200, type="visitors")["visitors"]
-        host(204, type="allow", id=entry["id"])
-        token = visitor(200, type="status", pending=pending)["token"]
-        visitor(204, type="close", token=token)
-        visitor(410, type="read", token=token)
-        assert host(200, type="visitors")["visitors"] == []
+        host(204, type="close", token=local)
 
 
 if __name__ == "__main__":
     binary = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "build/native/bluebookosd"
     with tempfile.TemporaryDirectory() as root:
         check_https(binary, Path(root))
-    print("Loopback HTTPS assets, proxy boundaries, host approval, denial and disconnect passed.")
+    print("Loopback HTTPS assets, proxy boundaries, direct LAN terminals and disconnect passed.")

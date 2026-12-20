@@ -2,7 +2,7 @@
 
 #include <emscripten.h>
 
-// Keep the opaque daemon token and pending requests in one browser session.
+// Keep the opaque daemon token and in-flight requests in one browser session.
 // No fetch callback holds a pointer into WASM memory after returning to JS.
 EM_JS(int, pty_open, (int id, int cols, int rows), {
   const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
@@ -11,23 +11,22 @@ EM_JS(int, pty_open, (int id, int cols, int rows), {
   const session = {output: [], bytes: 0, ended: false};
   sessions.set(id, session);
   const controller = new AbortController();
-  let token, pending, expiry;
+  let token;
   const headers = {"Content-Type": "application/json"};
   if (local) headers["X-BluebookOS-Owner"] = sessionStorage.getItem("bluebookosOwner") || "";
   const post = (type, fields = {}) => fetch("/api/pty", {
     mode: "same-origin", redirect: "error", method: "POST",
     headers,
     body: JSON.stringify({type, token, ...fields}),
-    signal: type === "read" || type === "status" ? controller.signal : undefined,
+    signal: type === "read" ? controller.signal : undefined,
     keepalive: type === "close"
   });
   const disconnect = () => {
-    if (token || pending) post("close", {pending}).catch(() => {});
-    token = pending = undefined;
+    if (token) post("close").catch(() => {});
+    token = undefined;
   };
   session.close = () => {
     session.ended = true;
-    clearTimeout(expiry);
     controller.abort();
     disconnect();
     window.removeEventListener("pagehide", session.close);
@@ -67,30 +66,17 @@ EM_JS(int, pty_open, (int id, int cols, int rows), {
   };
   // Input and resize share a single ordered queue, independent of reads.
   let writes = (async () => {
-    let response = await post("open", {cols, rows});
-    let result = await response.json();
-    if (response.status === 202 && result.pending) {
-      pending = result.pending;
-      if (session.ended) return disconnect();
-      append(new TextEncoder().encode("\r\nWaiting for approval on the host at localhost.\r\n"));
-      expiry = setTimeout(() => fail(new Error("approval timed out")), 90000);
-      do {
-        await new Promise(resolve => setTimeout(resolve, 1000));
-        if (session.ended) return;
-        response = await post("status", {pending});
-        result = await response.json();
-      } while (response.status === 202);
-      clearTimeout(expiry);
-    }
-    if (!response.ok || !result.token) throw new Error(result.error || "open failed");
-    pending = undefined;
+    const response = await post("open", {cols, rows});
+    const result = await response.json();
+    if (!response.ok || typeof result.token !== "string" || !result.token)
+      throw new Error(result.error || "open failed");
     token = result.token;
+    // A tab closed during open must release the token as soon as it arrives.
     if (session.ended) disconnect();
     else session.poll();
   })().catch(fail);
   session.send = (type, fields) => {
     if (session.ended) return false;
-    if (type === "input" && !local && !token) return false;
     writes = writes.then(async () => {
       if (session.ended) return;
       const response = await post(type, fields);

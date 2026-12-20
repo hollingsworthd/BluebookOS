@@ -1,0 +1,33 @@
+#!/bin/sh
+# Each connection already owns a private PTY from forkpty(). Keep that
+# controlling terminal for job control, resizing and interactive programs.
+# No fallback to the service account's shell if any isolation step fails.
+set -eu
+umask 077
+ulimit -c 0
+ulimit -n 256
+exec /usr/bin/systemd-run --user --scope --quiet \
+    --property=TasksMax=48 --property=CPUQuota=100% \
+    --property=MemoryMax=384M --property=MemorySwapMax=0 \
+    /usr/bin/bwrap \
+    --unshare-user --disable-userns --unshare-pid --unshare-cgroup \
+    --unshare-net --unshare-ipc --unshare-uts --hostname BluebookOS \
+    --die-with-parent --cap-drop ALL --clearenv \
+    --setenv PATH /usr/bin:/bin --setenv HOME /home/guest \
+    --setenv USER guest --setenv LOGNAME guest --setenv SHELL /bin/bash \
+    --setenv TERM xterm-256color --setenv COLORTERM truecolor --setenv LANG C.UTF-8 \
+    --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib \
+    --ro-bind-try /usr/lib64 /usr/lib64 --ro-bind /usr/share/terminfo /usr/share/terminfo \
+    --ro-bind-try /usr/share/vim /usr/share/vim --ro-bind-try /usr/share/nano /usr/share/nano \
+    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+    --proc /proc --remount-ro /proc --dev /dev \
+    --size 1048576 --tmpfs /etc --ro-bind-try /etc/alternatives /etc/alternatives \
+    --size 67108864 --tmpfs /tmp \
+    --size 134217728 --tmpfs /home/guest --chdir /home/guest --remount-ro / \
+    -- /bin/sh -ec '
+        printf "guest:x:%s:%s:Guest:/home/guest:/bin/bash\\n" "$(id -u)" "$(id -g)" >/etc/passwd
+        printf "guest:x:%s:\\nnogroup:x:65534:\\n" "$(id -g)" >/etc/group
+        export PS1="guest@BluebookOS:\\w$ "
+        printf "BluebookOS  •  Isolated Linux terminal. Files last until disconnect.\\n"
+        exec /bin/bash --noprofile --norc -i
+    '

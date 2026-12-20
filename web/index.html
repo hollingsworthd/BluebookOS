@@ -95,7 +95,6 @@
   #owner-error { color:#ff9d9d; }
   #owner-error:empty { display:none; }
   dialog form { justify-content:flex-end; }
-  #lan.pending { background:#432e1f; color:var(--amber); }
   #visitors .row { margin:15px 0; flex-wrap:wrap; }
   #visitors .row span { overflow-wrap:anywhere; }
   @media(max-width:900px) {
@@ -133,7 +132,7 @@
   <div class="group">
     <button id="toggle-files" data-icon="folder" title="Toggle virtual files"><span class="label">Files</span></button>
     <button id="host" data-icon="shield" title="Toggle host access" aria-pressed="false">Host <span id="switch"></span></button>
-    <button id="lan" data-icon="lan" title="Manage LAN host access" hidden>LAN <span id="requests"></span></button>
+    <button id="lan" data-icon="lan" title="View connected LAN visitors" hidden>LAN <span id="visitor-count"></span></button>
   </div>
   <div class="group">
     <button id="copy" data-icon="copy" title="Copy selection or screen (Ctrl Shift C)"><span class="label">Copy</span></button>
@@ -199,18 +198,12 @@
 </dialog>
 <dialog id="confirm">
   <h2>Enable host access in this tab?</h2>
-  <p>Commands will run on the computer hosting BluebookOS with the daemon user’s permissions. They can change real files. Only continue if you trust this machine.</p>
+  <p>Commands will run on this computer with the daemon user’s permissions. They can change real files. Only continue if you trust this machine.</p>
   <p>Switch Host off or press <kbd>Ctrl Shift D</kbd> to end the session.</p>
   <form method="dialog"><button value="cancel" autofocus>Cancel</button><button id="enable" value="enable">Start host session</button></form>
 </dialog>
-<dialog id="waiting">
-  <h2>Waiting for host approval</h2>
-  <p>The person at the server can approve your request from the LAN button at <code id="server"></code>. Requests expire after 90 seconds.</p>
-  <form method="dialog"><button>Cancel request</button></form>
-</dialog>
 <dialog id="access">
-  <h2>LAN host access</h2>
-  <p>Allow only visitors you trust. Each approved visitor can run commands on this computer and change real files.</p>
+  <h2>Connected LAN visitors</h2>
   <div id="visitors"></div>
   <form method="dialog"><button autofocus>Done</button></form>
 </dialog>
@@ -220,7 +213,7 @@
   <p>Tabs keep separate scrollback and command history. BluebookOS tabs share the same virtual files, directory and chat.</p>
   <p><kbd>↑ ↓</kbd> Browse command history<br><kbd>Ctrl Shift C / V</kbd> Copy or paste<br><kbd>Ctrl Shift F</kbd> Find text<br><kbd>Ctrl Shift D</kbd> End host access</p>
   <p><a href="/licenses.txt" target="_blank" rel="noopener">Licenses and acknowledgments</a></p>
-  <p>Host opens an independent terminal on the server. Remote access requires HTTPS and approval on the server.</p>
+  <p>Over HTTPS on the LAN, Host forwards your input to an isolated session on this server and streams the output back live.</p>
   <form method="dialog"><button autofocus>Close</button></form>
 </dialog>
 </body>

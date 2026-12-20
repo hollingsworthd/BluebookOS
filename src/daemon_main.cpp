@@ -34,9 +34,10 @@ int main(int argc, char** argv) {
     else if (a == "--www" && i + 1 < argc) cfg.www_root = argv[++i];
     else if (a == "--assets" && i + 1 < argc) cfg.assets_root = argv[++i];
     else if (a == "--terminal" && i + 1 < argc) configure_terminal(argv[++i]);
+    else if (a == "--lan-terminal" && i + 1 < argc) cfg.lan_terminal = argv[++i];
     else if (a == "--llm" && i + 1 < argc) cfg.llm.base_url = argv[++i];
     else if (a == "--help") {
-      std::cout << "bluebookosd [--bind 127.0.0.1] [--port 9601] [--www DIR] [--assets DIR] [--llm URL] [--terminal /path/to/cli]\n";
+      std::cout << "bluebookosd [--bind 127.0.0.1] [--port 9601] [--www DIR] [--assets DIR] [--llm URL] [--terminal /path/to/cli] [--lan-terminal /path/to/isolated-gateway]\n";
       return 0;
     }
   }

@@ -1,5 +1,6 @@
 """Exercise the loopback PTY and simulate the trusted nginx handoff with /bin/cat."""
 
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -12,23 +13,27 @@ import tempfile
 import time
 
 
-def test_host(binary):
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@contextmanager
+def host_daemon(binary, *, terminal="/bin/cat", lan_terminal=None):
     with tempfile.TemporaryDirectory() as home, socket.socket() as address:
         address.bind(("127.0.0.1", 0))
         port = address.getsockname()[1]
         address.close()
-        daemon = subprocess.Popen(
-            [binary, "--port", str(port), "--terminal", "/bin/cat"],
-            cwd=Path(__file__).resolve().parents[1],
-            env=dict(os.environ, BLUEBOOKOS_HOME=home),
-        )
+        args = [binary, "--port", str(port), "--terminal", terminal]
+        if lan_terminal:
+            args.extend(["--lan-terminal", lan_terminal])
+        daemon = subprocess.Popen(args, cwd=ROOT, env=dict(os.environ, BLUEBOOKOS_HOME=home,
+                                                          BLUEBOOKOS_ROOT=str(ROOT)))
 
-        def post(status, *, lan=False, owner=True, origin=None, **body):
+        def post(status, *, lan=False, owner=True, origin=None, address="192.168.1.20", **body):
             host = f"book.local:{port}" if lan else f"localhost:{port}"
             headers = {"Host": host, "Content-Type": "application/json",
                        "Origin": origin or ("https://" if lan else "http://") + host}
             if lan:
-                headers["X-BluebookOS-Client"] = "192.168.1.20"
+                headers["X-BluebookOS-Client"] = address
             elif owner:
                 launcher = Path(home, f"host-{port}.html")
                 if not launcher.exists():
@@ -40,7 +45,7 @@ def test_host(binary):
                 conn.request("POST", "/api/pty", json.dumps(body), headers)
                 res = conn.getresponse()
                 raw = res.read()
-                assert res.status == status, (res.status, status, raw)
+                assert res.status in (status if isinstance(status, tuple) else (status,)), (res.status, status, raw)
                 assert not res.getheader("Access-Control-Allow-Origin")
                 if res.getheader("Content-Type") == "application/json":
                     return json.loads(raw)
@@ -57,40 +62,78 @@ def test_host(binary):
                     break
                 except ConnectionRefusedError:
                     time.sleep(.05)
-            cmd = dict(type="open", cols=80, rows=24)
-            post(403, owner=False, **cmd)
-            post(403, owner=False, type="visitors")
-            post(403, origin="https://other.local", **cmd)
-            post(400, type="open")
-            local = post(200, **cmd)["token"]
-            post(204, token=local, type="resize", cols=100, rows=40)
-            post(204, token=local, type="input", data="echo from test\n")
-            assert b"echo from test" in post(200, token=local, type="read")
-            post(410, lan=True, token=local, type="read")
-            post(204, token=local, type="close")
-            post(410, token=local, type="read")
-
-            pending = post(202, lan=True, **cmd)["pending"]
-            post(202, type="status", lan=True, pending=pending)
-            post(410, type="input", lan=True, token=pending, data="x")
-            visitor, = post(200, type="visitors")["visitors"]
-            assert not visitor["active"] and visitor["address"] == "192.168.1.20"
-            post(403, lan=True, type="visitors")
-            post(403, lan=True, type="allow", id=visitor["id"])
-            post(204, type="allow", id=visitor["id"])
-            token = post(200, lan=True, type="status", pending=pending)["token"]
-            post(410, lan=True, type="status", pending=pending)
-            post(204, lan=True, type="input", token=token, bytes=[65, 10])
-            assert b"A" in post(200, lan=True, token=token, type="read")
-            post(204, type="deny", id=visitor["id"])
-            post(410, type="read", lan=True, token=token)
-            pending = post(202, lan=True, **cmd)["pending"]
-            post(204, type="close", lan=True, pending=pending)
-            assert not post(200, type="visitors")["visitors"]
-            print("Local PTY, LAN approval, separation, cancellation and disconnect passed.")
+            else:
+                raise TimeoutError("Daemon did not start")
+            yield post
         finally:
             daemon.terminate()
             daemon.wait(timeout=5)
+
+
+def test_host(binary):
+    cmd = dict(type="open", cols=80, rows=24)
+    with host_daemon(binary) as post:
+        # No visitor executable means no LAN terminal, even if a local one works.
+        post(403, lan=True, **cmd)
+        assert not post(200, type="visitors")["visitors"]
+        local = post(200, **cmd)["token"]
+        post(204, type="close", token=local)
+
+    with tempfile.TemporaryDirectory() as temp:
+        # Distinct startup banners prove which executable ran without relying
+        # on typed input that a PTY's line discipline can echo by itself.
+        def marker(name):
+            path = Path(temp, name)
+            path.write_text(f"#!/bin/sh\necho {name}\nexec /bin/cat\n")
+            path.chmod(0o700)
+            return path
+
+        with host_daemon(binary, terminal=marker("owner-cat"), lan_terminal=marker("visitor-cat")) as post:
+            for lan, banner in [(True, b"visitor-cat"), (False, b"owner-cat")]:
+                token = post(200, lan=lan, **cmd)["token"]
+                assert post(200, lan=lan, type="read", token=token).strip() == banner
+                post(204, lan=lan, type="close", token=token)
+
+    with host_daemon(binary, lan_terminal="/bin/cat") as post:
+        post(403, owner=False, **cmd)
+        post(403, owner=False, type="visitors")
+        post(403, origin="https://other.local", **cmd)
+        post(403, lan=True, origin="https://other.local", **cmd)
+        post(400, type="open")
+        local = post(200, **cmd)["token"]
+        post(204, token=local, type="resize", cols=100, rows=40)
+        post(204, token=local, type="input", data="echo from test\n")
+        assert b"echo from test" in post(200, token=local, type="read")
+        post(410, lan=True, token=local, type="read")
+
+        opened = post(200, lan=True, **cmd)
+        assert set(opened) == {"token"} and opened["token"]
+        token = opened["token"]
+        assert token != local
+        visitor, = post(200, type="visitors")["visitors"]
+        assert set(visitor) == {"id", "address"} and visitor["address"] == "192.168.1.20"
+        assert visitor["id"] and visitor["id"] != token
+        post(403, lan=True, type="visitors")
+        post(403, lan=True, type="deny", id=visitor["id"])
+        post(410, type="read", token=token)
+        post(410, lan=True, type="read", token=visitor["id"])
+        post(410, lan=True, address="192.168.1.21", type="read", token=token)
+        post(204, lan=True, type="input", token=token, bytes=[65, 10])
+        assert b"A" in post(200, lan=True, token=token, type="read")
+
+        # Disconnect only the requested visitor. The other terminals stay usable.
+        second = post(200, lan=True, address="192.168.1.21", **cmd)["token"]
+        assert second not in (local, token)
+        assert len(post(200, type="visitors")["visitors"]) == 2
+        post(204, type="deny", id=visitor["id"])
+        post(410, type="read", lan=True, token=token)
+        remaining, = post(200, type="visitors")["visitors"]
+        assert remaining["address"] == "192.168.1.21"
+        post(204, lan=True, address="192.168.1.21", type="close", token=second)
+        assert not post(200, type="visitors")["visitors"]
+        post(204, token=local, type="close")
+        post(410, token=local, type="read")
+        print("Local PTY, direct LAN sessions, isolation and disconnect passed.")
 
 
 if __name__ == "__main__":

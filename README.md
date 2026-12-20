@@ -97,11 +97,11 @@ When distributing either build, copy its complete installation directory under `
 
 ### Interactive host terminals
 
-The toolbar supports tabs, copy and paste, search, clear, text size and expansion. The native desktop and WASM use libvterm. The web shell uses xterm.js. Host sessions have their own screen and input, including alternate-screen applications, mouse reporting, bracketed paste and terminal resizing. The browser also has a mobile key row. Use **Host** and confirm to connect. Click **Host** again or press **Ctrl Shift D** to disconnect.
+The toolbar supports tabs, copy and paste, search, clear, text size and expansion. The native desktop and WASM use libvterm. The web shell uses xterm.js. Host sessions have their own screen and input, including alternate-screen applications, mouse reporting, bracketed paste and terminal resizing. The browser also has a mobile key row. Click **Host** to connect. On the trusted LAN the session opens immediately. Local owner terminals ask for confirmation. Click **Host** again or press **Ctrl Shift D** to disconnect.
 
-**Host runs real programs with the desktop or daemon account's permissions.** Use a dedicated unprivileged account when offering access to other people. Disconnecting ends the terminal session. Background jobs and changes already made on the host can persist. By default BluebookOS opens `$SHELL` or `/bin/sh`. Pass `--terminal /absolute/path/to/cli` to either native executable to launch a particular installed CLI. Its credentials and dependencies must already be available to the account.
+**Local Host runs real programs with the desktop or daemon account's permissions.** LAN sessions run in separate temporary Linux environments as described under [private LAN access](#private-lan-access). Disconnecting ends the terminal session. Background jobs and changes already made on the host can persist. By default BluebookOS opens `$SHELL` or `/bin/sh`. Pass `--terminal /absolute/path/to/cli` to either native executable to launch a particular installed CLI. Its credentials and dependencies must already be available to the account.
 
-For browser Host access, open `~/.bluebookos/host-9601.html` on the host computer. The daemon creates a private launcher on each start, using your selected home and port. The web terminal also lets you select this file from **Host** or **LAN**. Keep it private. It authenticates the browser tab until you close the tab or restart the daemon. The native desktop opens its PTY directly.
+For local owner access in the browser, open `~/.bluebookos/host-9601.html` on the host computer. The daemon creates a private launcher on each start, using your selected home and port. The web terminal also lets you select this file from **Host** or **LAN**. Keep it private. It authenticates the browser tab until you close the tab or restart the daemon. The native desktop opens its PTY directly.
 
 ### Verification
 
@@ -110,6 +110,8 @@ python3 -B tests/test_terminal.py
 python3 -B tests/test_host.py
 python3 -B tests/test_lan.py
 BLUEBOOKOS_NGINX=/path/to/nginx python3 -B tests/test_https_host.py
+# On the Linux server with Bubblewrap and systemd
+python3 -B tests/test_lan_process.py
 ```
 
 The terminal test uses a local model fixture. The PTY tests start `/bin/cat` with temporary data on loopback. The HTTPS test uses nginx, OpenSSL, IPv4 loopback and IPv6 loopback. The opt-in checks in `test_lan.py` target a configured LAN listener.
@@ -192,7 +194,11 @@ Use Python 3.9+, iproute2 and an nginx build with HTTPS support. Install nginx a
     install -Dm755 pkg/usr/sbin/nginx "$HOME/.local/bin/bluebookos-nginx")
 ```
 
-A visitor opens **Host** and confirms. Open **LAN** in the owner's local web terminal to allow, deny or disconnect that visitor. Check the address with the visitor before approving. There are no pairing codes. Requests expire after 90 seconds. Up to four active PTYs can run at once. Approval grants the visitor an independent real terminal under the daemon account. Keep the nginx proxy on private networks, with its exact host and origin checks and client-header replacement intact.
+Click **Host** to connect directly. The browser forwards input and resize events through nginx to the daemon. The daemon streams terminal output back as the command runs. The normal BluebookOS prompt still runs compiled applets and cached plugins. Host traffic stays separate from the model and the virtual filesystem.
+
+Each LAN tab gets its own Linux process with a private terminal, temporary home and temporary files. System programs run on the server. The guest cannot use the owner’s files, credentials or external network. Disconnecting discards the guest's files. The owner can use **LAN** on loopback to see and disconnect active visitors. Four terminals can run at once.
+
+The Linux unit selects [the guest launcher](deploy/bluebookos-guest) with `--lan-terminal`. The launcher uses [Bubblewrap](https://github.com/containers/bubblewrap) with unprivileged namespaces and a [systemd user scope](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) with CPU, memory and task limits. It requires Bash, Bubblewrap with `--disable-userns`, systemd and the Ubuntu-style paths in the launcher. These programs are provided by the Linux host. Keep the listener on trusted subnets. Do not point `--lan-terminal` at a login shell or a program with unrestricted access to the account. Omitting it disables LAN terminals. The local `--terminal` command is independent.
 
 For self-signed HTTPS, choose a resolvable mDNS hostname and use the matching name in both the certificate and network file. The following example creates a new certificate only when both files are absent. Compare its SHA-256 fingerprint over a trusted channel and trust the verified certificate on each client before using Host. A browser warning can also indicate a different server. Never share the private key. If you already have a trusted certificate and key, place them at the same paths and skip certificate generation.
 
