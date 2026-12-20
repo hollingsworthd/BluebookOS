@@ -244,6 +244,12 @@ int main() {
     assert(s.model->prompt.dump().find("private") == std::string::npos);
     s.expect("printf hello | capitalize again", "HELLOagain");
     assert(s.model->calls == calls+1);
+    s.model->source = R"(function main(argv) {
+      return argv.join(' ').toLowerCase().replace(/\s+/g, '-');
+    })";
+    s.expect("slugify 'My first document'", "my-first-document");
+    s.expect("slugify One more heading", "one-more-heading");
+    assert(s.model->calls == calls+2);
     auto bad = s.tools().dispatch({"r","kernel_exec",{{"path","oops"},{"argv",{12}}}});
     assert(!is_ok(bad.err));
     auto start = std::chrono::steady_clock::now();

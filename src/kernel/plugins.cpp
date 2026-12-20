@@ -11,7 +11,8 @@
 namespace {
 
 constexpr std::string_view generator = R"(Compile a BluebookOS terminal utility. This is a file generation request.
-Return only a JSON object {"files":{"main.js":"...JavaScript source..."}}.
+Return only the JavaScript source for main.js, starting with function main.
+Do not wrap the code in JSON, quotes or a Markdown block.
 Define a synchronous function main(argv, cwd, stdin). argv is an array of strings
 excluding the command name. cwd is the current virtual directory. stdin is
 the UTF-8 text piped or redirected into the command, otherwise an empty string.
