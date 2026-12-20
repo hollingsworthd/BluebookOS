@@ -7,9 +7,13 @@
 
 #include <httplib.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -75,6 +79,122 @@ json history_json(const Session& s) {
   }
   return arr;
 }
+
+// Each streaming request owns one preview slot. A slow or disconnected reader
+// must never stall the kernel on socket I/O or build up a queue of source text.
+bool stream_input(httplib::DataSink& sink, auto& run) try {
+  std::mutex mutex;
+  std::string latest;
+  // The future joins on every return, including a failed write. An accepted
+  // command can finish once, without retaining a sink or replaying its effects.
+  auto job = std::async(std::launch::async, [&] {
+    return run([&](const std::string& line) {
+      std::lock_guard lock(mutex);
+      latest.assign(line, 0, 1024);
+    });
+  });
+  auto send = [&](const json& record) {
+    auto data = record.dump(-1, ' ', false, json::error_handler_t::replace);
+    data += '\n';
+    return sink.write(data.data(), data.size());
+  };
+  for (;;) {
+    const bool done = job.wait_for(std::chrono::milliseconds(30)) == std::future_status::ready;
+    std::string line;
+    {
+      std::lock_guard lock(mutex);
+      line.swap(latest);
+    }
+    if (!line.empty() && !send({{"progress", line}})) return false;
+    if (done) break;
+  }
+  json final;
+  final["result"] = job.get();
+  if (!send(final)) return false;
+  sink.done();
+  return true;
+} catch (...) {
+  LOG_ERROR("Could not stream terminal response");
+  return false;
+}
+
+// The server commits its response status before calling its content provider.
+// Read the upstream headers first, then hand over one chunk at a time. This
+// preserves HTTP errors and back pressure without replaying a POST.
+struct ModelProxy {
+  httplib::Client client;
+  std::thread worker;
+  std::mutex mutex;
+  std::condition_variable changed;
+  int status = 0;
+  std::string type, pending;
+  bool closed = false, done = false, success = false;
+
+  ModelProxy(const std::string& host, int port) : client(host, port) {
+    client.set_connection_timeout(5, 0);
+    client.set_read_timeout(600, 0);
+  }
+
+  ~ModelProxy() {
+    // A disconnected browser may never enter the provider or consume the
+    // queued chunk. Release both the HTTP read and the producer in that case.
+    {
+      std::lock_guard lock(mutex);
+      closed = true;
+    }
+    changed.notify_one();
+    client.stop();
+    if (worker.joinable()) worker.join();
+  }
+
+  void start(httplib::Request request) {
+    worker = std::thread([this, req = std::move(request)]() mutable {
+      req.response_handler = [&](const httplib::Response& upstream) {
+        std::lock_guard lock(mutex);
+        status = upstream.status;
+        type = upstream.get_header_value("Content-Type");
+        changed.notify_one();
+        return !closed;
+      };
+      req.content_receiver = [&](const char* data, size_t n, uint64_t, uint64_t) {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return pending.empty() || closed; });
+        if (closed) return false;
+        pending.assign(data, n);
+        changed.notify_one();
+        return true;
+      };
+      try {
+        auto result = client.send(req);
+        std::lock_guard lock(mutex);
+        if (!status && result) status = result->status; // 204 has no body callbacks.
+        success = bool(result);
+      } catch (const std::exception&) {
+        LOG_ERROR("Model proxy request failed");
+      }
+      std::lock_guard lock(mutex);
+      done = true;
+      changed.notify_one();
+    });
+    std::unique_lock lock(mutex);
+    changed.wait(lock, [&] { return status || done; });
+  }
+
+  bool next(httplib::DataSink& sink) {
+    std::unique_lock lock(mutex);
+    changed.wait(lock, [&] { return !pending.empty() || done; });
+    if (pending.empty()) {
+      if (!success) return false; // An interrupted upstream stream is incomplete.
+      sink.done();
+      return true;
+    }
+    std::string chunk;
+    chunk.swap(pending);
+    lock.unlock();
+    changed.notify_one();
+    return sink.write(chunk.data(), chunk.size());
+  }
+};
 
 }  // namespace
 
@@ -193,53 +313,74 @@ Err Daemon::start(const DaemonCfg& cfg) {
       res.set_content(R"({"error":"expected terminal or chat mode"})", "application/json");
       return;
     }
+    if (body.contains("stream") && !body["stream"].is_boolean()) {
+      res.status = 400;
+      res.set_content(R"({"error":"expected boolean stream"})", "application/json");
+      return;
+    }
     const auto mode = requested == "chat" ? InputMode::Chat : InputMode::Terminal;
-
-    std::lock_guard lock(state_mutex);
-    auto dimension = [&](const char* key, int fallback, int limit) {
-      if (!body.contains(key) || !body[key].is_number_integer() || body[key] < 2 || body[key] > limit)
-        return fallback;
-      return body[key].get<int>();
+    const bool stream = body.value("stream", false);
+    auto run = [&cfg, &state_mutex, mode, body = std::move(body)](Tools::Progress progress) mutable {
+      std::lock_guard lock(state_mutex);
+      auto& tools = cfg.kernel->tools();
+      struct ResetProgress {
+        Tools& tools;
+        ~ResetProgress() { tools.set_progress({}); }
+      } reset{tools};
+      tools.set_progress(std::move(progress));
+      auto dimension = [&](const char* key, int fallback, int limit) {
+        if (!body.contains(key) || !body[key].is_number_integer() || body[key] < 2 || body[key] > limit)
+          return fallback;
+        return body[key].get<int>();
+      };
+      auto reply = run_terminal(body.value("text", ""), *cfg.vfs, *cfg.kernel, *cfg.persist, mode,
+                                {dimension("cols", 80, 500), dimension("rows", 24, 300)});
+      json j;
+      j["cwd"] = cfg.kernel->session().cwd;
+      j["epoch"] = cfg.vfs->epoch();
+      j["output"] = std::move(reply.output);
+      j["assistant"] = std::move(reply.assistant);
+      j["clear"] = reply.clear;
+      j["code"] = reply.code;
+      // The shell loads history once via /api/state and appends only fresh output.
+      if (mode == InputMode::Chat)
+        j["history"] = history_json(cfg.kernel->session());
+      if (mode == InputMode::Chat || body["cwd"] != j["cwd"] || body["epoch"] != j["epoch"])
+        j["files"] = files_json(*cfg.vfs, cfg.kernel->session().cwd);
+      j["events"] = tools.events();
+      return j;
     };
-    auto reply = run_terminal(body.value("text", ""), *cfg.vfs, *cfg.kernel, *cfg.persist, mode,
-                              {dimension("cols", 80, 500), dimension("rows", 24, 300)});
-    json j;
-    j["cwd"] = cfg.kernel->session().cwd;
-    j["epoch"] = cfg.vfs->epoch();
-    j["output"] = reply.output;
-    j["assistant"] = reply.assistant;
-    j["clear"] = reply.clear;
-    j["code"] = reply.code;
-    // The shell loads history once via /api/state and appends only fresh output.
-    if (mode == InputMode::Chat)
-      j["history"] = history_json(cfg.kernel->session());
-    if (mode == InputMode::Chat || body["cwd"] != j["cwd"] || body["epoch"] != j["epoch"])
-      j["files"] = files_json(*cfg.vfs, cfg.kernel->session().cwd);
-    j["events"] = cfg.kernel->tools().events();
-    res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    if (!stream) {
+      res.set_content(run({}).dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+      return;
+    }
+    res.set_header("Cache-Control", "no-store");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_chunked_content_provider("application/x-ndjson",
+        [run = std::move(run)](size_t, httplib::DataSink& sink) mutable {
+          return stream_input(sink, run);
+        });
   });
 
   auto proxy_v1 = [&](const httplib::Request& req, httplib::Response& res) {
-    std::string upstream_path = req.path;
-    httplib::Headers headers;
-    if (req.has_header("Authorization"))
-      headers.emplace("Authorization", req.get_header_value("Authorization"));
-    httplib::Client cli(lhost, lport);
-    cli.set_connection_timeout(5, 0);
-    cli.set_read_timeout(600, 0);
-    if (req.method == "GET") {
-      auto up = cli.Get(upstream_path, headers);
-      if (!up) { res.status = 502; res.set_content("bad gateway", "text/plain"); return; }
-      res.status = up->status;
-      res.set_content(up->body, up->get_header_value("Content-Type").empty()
-                                    ? "application/json" : up->get_header_value("Content-Type"));
-      return;
+    httplib::Request upstream;
+    upstream.path = req.path;
+    upstream.method = req.method;
+    for (auto name : {"Authorization", "Accept"})
+      if (req.has_header(name)) upstream.set_header(name, req.get_header_value(name));
+    if (req.method == "POST") {
+      upstream.set_header("Content-Type", "application/json");
+      upstream.body = req.body;
     }
-    auto up = cli.Post(upstream_path, headers, req.body, "application/json");
-    if (!up) { res.status = 502; res.set_content("bad gateway", "text/plain"); return; }
-    res.status = up->status;
-    auto content_type = up->get_header_value("Content-Type");
-    res.set_content(up->body, content_type.empty() ? "application/json" : content_type);
+    auto proxy = std::make_shared<ModelProxy>(lhost, lport);
+    proxy->start(std::move(upstream));
+    if (!proxy->status) { res.status = 502; res.set_content("bad gateway", "text/plain"); return; }
+    res.status = proxy->status;
+    if (res.status == 204) return;
+    res.set_header("Cache-Control", "no-store");
+    res.set_header("X-Accel-Buffering", "no");
+    res.set_chunked_content_provider(proxy->type.empty() ? "application/json" : proxy->type,
+        [proxy](size_t, httplib::DataSink& sink) { return proxy->next(sink); });
   };
   svr.Get("/v1/(.*)", proxy_v1);
   svr.Post("/v1/(.*)", proxy_v1);
@@ -252,6 +393,9 @@ Err Daemon::start(const DaemonCfg& cfg) {
       res.status = 404;
       return;
     }
+    // The shell and daemon must agree on how to open a PTY after a deployment.
+    if (path == "/index.html" || path == "/terminal.js")
+      res.set_header("Cache-Control", "no-store");
     if (path == "/index.html") {
       res.set_header("Content-Security-Policy",
                      "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self' 'wasm-unsafe-eval'");

@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <string_view>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -20,6 +21,24 @@ extern char** environ;
 
 namespace {
 std::string program;
+
+// A user service often starts with a system-only PATH. Keep the owner's
+// existing search order and let the interactive shell run its normal startup.
+std::string owner_shell_path() {
+  const char* inherited = std::getenv("PATH");
+  std::string path = inherited && *inherited ? inherited : "/usr/local/bin:/usr/bin:/bin";
+  const char* home = std::getenv("HOME");
+  if (home && *home == '/' && std::string_view(home).find(':') == std::string_view::npos) {
+    for (auto suffix : {"/.local/bin", "/.opencode/bin"}) {
+      auto dir = std::string(home) + suffix;
+      struct stat info{};
+      if (stat(dir.c_str(), &info) == 0 && S_ISDIR(info.st_mode) &&
+          (":" + path + ":").find(":" + dir + ":") == std::string::npos)
+        path += ":" + dir;
+    }
+  }
+  return "PATH=" + path;
+}
 
 winsize dimensions(int cols, int rows) {
   winsize size{};
@@ -63,18 +82,26 @@ Result<void> Pty::start_visitor(int cols, int rows, const std::string& gateway) 
 
 Result<void> Pty::spawn(int cols, int rows, const char* path, bool visitor) {
   close();
-  if (*path != '/' || access(path, X_OK) != 0)
+  struct stat file{};
+  if (*path != '/' || stat(path, &file) != 0 || !S_ISREG(file.st_mode) || access(path, X_OK) != 0) {
+    if (visitor)
+      return {Err::InvalidPath, "The guest launcher cannot run. Ask the server owner to check "
+                                "the --lan-terminal path and permissions."};
     return {Err::InvalidPath, "Choose an executable with --terminal /absolute/path"};
+  }
 
   // Prepare all allocations before forking in a multi-threaded application.
   std::vector<char*> env;
   char safe_path[] = "PATH=/usr/bin:/bin";
+  auto shell_path = !visitor && program.empty() ? owner_shell_path() : std::string{};
   if (visitor) env.push_back(safe_path);
+  else if (!shell_path.empty()) env.push_back(shell_path.data());
   for (auto p = environ; *p; ++p) {
     std::string_view var(*p);
     // The gateway uses the user service manager to bound each session.
     // No credentials, SSH agent or model settings should reach it.
     if (visitor && !var.starts_with("XDG_RUNTIME_DIR=")) continue;
+    if (!shell_path.empty() && var.starts_with("PATH=")) continue;
     if (!var.starts_with("TERM=") && !var.starts_with("COLORTERM=") &&
         !var.starts_with("LINES=") && !var.starts_with("COLUMNS=")) env.push_back(*p);
   }

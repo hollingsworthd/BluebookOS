@@ -5,6 +5,7 @@ const cmd = byId('cmd'), stage = byId('stage'), sidebar = byId('sidebar');
 const find = byId('find'), query = byId('query'), confirmHost = byId('confirm');
 const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const canAttach = loopback || location.protocol === 'https:';
+const hostRole = loopback ? 'Owner' : 'Guest';
 // The owner file redirects with a fragment, never a query parameter. Clear
 // it before startup requests, including when a link is opened on the LAN.
 let owner = '', expired = false;
@@ -62,6 +63,10 @@ document.querySelectorAll('[data-icon]').forEach(button => {
   button.prepend(icon(button.dataset.icon));
   button.setAttribute('aria-label', button.title);
 });
+if (canAttach) {
+  byId('host-label').textContent = 'Host (' + hostRole + ')';
+  byId('host').setAttribute('aria-label', byId('host-label').textContent);
+}
 function note(message) { byId('notice').textContent = message; }
 function safeLink(event, href) {
   if (!event.isTrusted || !/^https?:\/\//i.test(href)) return;
@@ -117,8 +122,25 @@ function screen(host) {
   return {node, term, fit, search, dispose() { term.dispose(); node.remove(); }};
 }
 
+function showProgress() {
+  const line = active.host || active.opening ? '' : active.progress || '';
+  const prefix = /^(Writing .+?)( · line \d+)  /.exec(line);
+  const preview = byId('preview');
+  byId('generation').hidden = !line;
+  byId('preview-name').textContent = prefix ? prefix[1] : line && 'Generating';
+  byId('preview-line').textContent = prefix ? prefix[2] : '';
+  preview.textContent = prefix ? line.slice(prefix[0].length) : line;
+  if (line) preview.scrollLeft = preview.scrollWidth;
+}
+function clearProgress(tab) {
+  clearTimeout(tab.progressTimer);
+  tab.progressTimer = null;
+  tab.progress = '';
+  if (active === tab) showProgress();
+}
 function update() {
   const host = !!active.host;
+  showProgress();
   document.body.classList.toggle('host', host);
   byId('command').hidden = host;
   byId('keys').hidden = !host;
@@ -128,16 +150,16 @@ function update() {
   byId('host').disabled = !canAttach || active.busy;
   byId('host').setAttribute('aria-pressed', host);
   byId('host').title = !canAttach ? 'Host requires HTTPS or loopback' :
-    host ? 'End host session (Ctrl Shift D)' : loopback ? 'Enable host access' :
-    'Send input to an isolated session on this server and see live output';
-  byId('status').textContent = host ? 'Host access on' : active.opening ? 'Connecting…' :
+    host ? 'End host session (Ctrl Shift D)' : loopback ? 'Open an owner terminal on the server' :
+    'Open a temporary, offline Linux guest terminal on this server';
+  byId('status').textContent = host ? hostRole + ' shell' : active.opening ? 'Connecting…' :
     active.busy ? 'Working…' : 'BluebookOS';
   byId('new').disabled = sessions.length >= 4;
   byId('run').disabled = active.busy;
   cmd.readOnly = active.busy;
   byId('prompt').textContent = 'BluebookOS:' + cwd + '$';
   for (const tab of sessions) {
-    tab.label.textContent = (tab.host ? 'Host ' : 'Terminal ') + tab.id;
+    tab.label.textContent = (tab.host ? hostRole : 'Terminal') + ' ' + tab.id;
     tab.el.classList.toggle('active', tab === active);
     tab.el.classList.toggle('host', !!tab.host);
     tab.close.disabled = (tab.busy && !tab.opening) || sessions.length === 1;
@@ -187,7 +209,8 @@ function newTab() {
   sessions.push(tab);
   activate(tab);
   tab.book.term.writeln('\x1b[1;38;2;255;70;159mBluebookOS\x1b[0m   \x1b[90mVirtual terminal\x1b[0m');
-  tab.book.term.writeln('Type a program name to generate or run it. Use \x1b[36mhelp\x1b[0m for commands or \x1b[36mask\x1b[0m for chat.\r\n');
+  tab.book.term.writeln('Use \x1b[36mhelp\x1b[0m for commands, \x1b[36mman NAME\x1b[0m for usage or \x1b[36mask TEXT\x1b[0m for chat.');
+  tab.book.term.writeln('Create a text utility with \x1b[36mgenerate NAME DESCRIPTION\x1b[0m. Try \x1b[36mtidelock\x1b[0m to play.\r\n');
 }
 
 function applyState(data) {
@@ -231,10 +254,43 @@ function print(term, text) {
   term.write(text + '\x18\x1b[0m\x1b[?25l' + (text.endsWith('\n') ? '' : '\r\n'));
 }
 const headers = {'Content-Type':'application/json'};
+const canStream = typeof ReadableStream !== 'undefined' && typeof TextDecoder !== 'undefined';
+async function commandReply(response, tab) {
+  if (!response.headers.get('Content-Type')?.startsWith('application/x-ndjson')) return response.json();
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let pending = '', result;
+  try {
+    for (;;) {
+      const {value, done} = await reader.read();
+      const chunk = decoder.decode(value, {stream:!done});
+      // Network chunks can split both UTF-8 sequences and JSON records.
+      let start = 0;
+      for (let end; (end = chunk.indexOf('\n', start)) >= 0; start = end + 1) {
+        const record = JSON.parse(pending + chunk.slice(start, end));
+        pending = '';
+        if (typeof record.progress === 'string') {
+          // Never feed generated code to xterm, command history or the file pane.
+          tab.progress = record.progress.slice(0, 1024).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ');
+          if (tab === active) showProgress();
+        } else if (record.result) result = record.result;
+      }
+      pending += chunk.slice(start);
+      if (done) break;
+    }
+    if (!result || pending) throw new Error();
+    return result;
+  } catch {
+    await reader.cancel().catch(() => {});
+    throw new Error('Incomplete command response. Check the result before retrying.');
+  } finally {
+    reader.releaseLock();
+  }
+}
 async function submit(text) {
   const tab = active, term = tab.book.term;
   if (tab.busy || tab.host || !text.trim()) return;
   if (text.trim() === 'attach') return requestHost();
+  clearProgress(tab);
   if (tab.history.at(-1) !== text) tab.history.push(text);
   if (tab.history.length > 500) tab.history.shift();
   tab.position = tab.history.length;
@@ -245,10 +301,11 @@ async function submit(text) {
   note('');
   try {
     const response = await fetch('/api/input', {
-      method:'POST', headers, body:JSON.stringify({text, mode:'terminal', cwd, epoch, cols:term.cols, rows:term.rows})
+      method:'POST', headers, body:JSON.stringify({text, mode:'terminal', stream:canStream,
+                                                  cwd, epoch, cols:term.cols, rows:term.rows})
     });
     if (!response.ok) throw new Error(response.statusText);
-    const data = await response.json();
+    const data = await commandReply(response, tab);
     applyState(data);
     if (data.clear) {
       term.reset();
@@ -261,8 +318,11 @@ async function submit(text) {
       note(data.code ? 'Exit code ' + data.code : hit ? 'Ran cached plugin' : compiled ? 'Compiled plugin' : '');
     }
   } catch (error) {
+    clearProgress(tab);
     print(term, 'Command failed. ' + error.message);
   } finally {
+    // A fast generation may deliver its last line and result in one frame.
+    if (tab.progress) tab.progressTimer = setTimeout(() => clearProgress(tab), 1500);
     tab.busy = false;
     update();
     if (active === tab) focus();
@@ -310,7 +370,9 @@ async function pty(body, candidate = owner) {
   }
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
-    throw new Error(detail.error || (response.status === 410 ? 'Host session ended' : response.statusText));
+    if (response.status === 410 && body.token)
+      throw new Error('Session ended. Select Host to open a new terminal.');
+    throw new Error(detail.error || response.statusText);
   }
   return response;
 }
@@ -365,6 +427,7 @@ ownerFile.onchange = async () => {
 };
 
 function disconnect(tab, message = 'Host session ended') {
+  clearProgress(tab);
   if (tab.opening) {
     tab.opening = null;
     tab.busy = false;
@@ -435,7 +498,8 @@ async function openHost(tab) {
     const {cols, rows} = tab.book.term;
     const opened = await pty({type:'open', cols, rows});
     const {token} = await opened.json();
-    if (typeof token !== 'string' || !token) throw new Error('Missing terminal session token');
+    if (typeof token !== 'string' || !token)
+      throw new Error('Reload the page and check that the web shell and daemon are from the same build.');
     // The tab may have closed or started another connection during the fetch.
     if (tab.opening !== attempt) {
       pty({type:'close', token}).catch(() => {});
@@ -459,6 +523,7 @@ function requestHost() {
   if (active.host) return disconnect(active);
   if (!canAttach) return note('Host access requires HTTPS or loopback.');
   if (active.busy) return;
+  clearProgress(active);
   if (!loopback) return openHost(active);
   verifyOwner(confirmAccess);
 }

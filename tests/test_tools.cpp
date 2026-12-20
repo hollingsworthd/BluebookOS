@@ -4,6 +4,7 @@
 #include "fs/persist.hpp"
 #include "kernel/tools.hpp"
 #include "kernel/kernel.hpp"
+#include "kernel/terminal.hpp"
 #include "llm/client.hpp"
 #include "prompt/uni.hpp"
 #include "vcs/index.hpp"
@@ -11,6 +12,7 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <deque>
 #include <iostream>
 
 // Replay the OpenAI wire format offline, splitting JSON across network chunks.
@@ -18,6 +20,7 @@ class FakeTransport final : public HttpTransport {
 public:
   json request;
   std::string response;
+  std::deque<std::string> scripted;
   int attempts = 0;
   Err reject_once = Err::Ok;
   int last_status() const override { return 200; }
@@ -33,7 +36,8 @@ public:
       reject_once = Err::Ok;
       return error;
     }
-    for (char byte : response) chunk(&byte, 1);
+    for (char byte : scripted.empty() ? response : scripted.front()) chunk(&byte, 1);
+    if (!scripted.empty()) scripted.pop_front();
     return Err::Ok;
   }
 };
@@ -114,6 +118,57 @@ int main() {
     wire->reject_once = Err::Http;
     assert(kernel.handle_user_input("ordinary failure") == Err::Http);
     assert(wire->attempts == before + 3);
+  }
+
+  // A speaker label alone is not an answer. Recover without adding a turn,
+  // passing the placeholder back to the model, or repeating a tool action.
+  {
+    Kernel kernel(vfs, vcs, persist, llm, uni);
+    const auto& history = kernel.session().history;
+    auto reply = [](const std::string& content) {
+      return "data: {\"choices\":[{\"delta\":{\"content\":" + json(content).dump() +
+             "}}]}\n\ndata: [DONE]\n\n";
+    };
+    const std::string label = "<entity_name_in_bold>entity Aria</entity_name_in_bold>";
+    const auto before = wire->attempts;
+    wire->scripted = {reply("  " + label + "\n"), reply("Here is the answer.")};
+    auto result = run_terminal("ask what happened?", vfs, kernel, persist);
+    assert(!result.code && result.assistant == "Here is the answer.");
+    assert(wire->attempts == before + 2 && !wire->request.contains("tools"));
+    assert(history.size() == 2 && history[0].content == "what happened?");
+    assert(wire->request["messages"].size() == 2);
+    assert(wire->request["messages"][0]["content"].get<std::string>().starts_with(raw));
+
+    wire->response = reply(label + "\nA real answer");
+    assert(is_ok(kernel.handle_user_input("again")));
+    assert(wire->attempts == before + 3 && history.back().content == "A real answer");
+
+    // A provider may emit a call even with tools disabled. Preserve the
+    // earlier tool result but ignore that second action.
+    const std::string action = R"(data: {"choices":[{"delta":{"tool_calls":[{"id":"call_A","function":{"name":"fs_cd","arguments":{"path":"/etc"}}}]}}]}
+
+data: [DONE]
+
+)";
+    wire->scripted = {action, reply("**Aria**:"), action};
+    assert(is_ok(kernel.handle_user_input("change directory")));
+    assert(wire->attempts == before + 6 && !wire->request.contains("tools"));
+    assert(wire->request["messages"].back()["tool_call_id"] == "call_A");
+    assert(history.size() == 8 && history[6].role == Message::Tool);
+    assert(history.back().role == Message::Assistant && history.back().content.find("man NAME") != std::string::npos);
+    assert(kernel.tools().events().size() == 1);
+    wire->response = reply(label);
+    assert(is_ok(kernel.handle_user_input("try again")));
+    assert(wire->attempts == before + 8 && history.size() == 10);
+    assert(history.back().content.find("rephrasing") != std::string::npos);
+    wire->scripted.assign(7, action);
+    wire->scripted.push_back(reply("The results are ready."));
+    assert(is_ok(kernel.handle_user_input("another request")));
+    assert(history.back().content == "The results are ready." && !wire->request.contains("tools"));
+    wire->response = action;
+    auto capped = run_terminal("ask keep looking", vfs, kernel, persist);
+    assert(capped.code && capped.assistant.find("tool limit") != std::string::npos);
+    assert(wire->attempts == before + 24 && kernel.tools().events().size() == 7);
   }
 
   // Qwen can start a tool call in the same delta as a null content field.

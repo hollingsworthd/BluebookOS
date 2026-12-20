@@ -1,4 +1,6 @@
 #include "kernel/applets.hpp"
+#include "kernel/manuals.hpp"
+#include "kernel/tidelock.hpp"
 
 #include <algorithm>
 #include <sstream>
@@ -87,7 +89,7 @@ TerminalReply replay(const Names& args, VFS& fs, const std::string& cwd) {
 const Names& applet_names() {
   static const auto list = names(R"(
     lzop lzopcat unlzop ipcalc makemime reformime pipe_progress resize ttysize
-    busybox ash hush man run-parts scriptreplay sh time xargs
+    busybox ash hush man run-parts scriptreplay sh time xargs tidelock
     basename chmod cp dd df dirname du find install ls mkdir mktemp mv pwd readlink
     ed fsync getopt patch realpath rm rmdir stat touch truncate unlink
     awk cat catv cmp comm cut diff dos2unix egrep expand fgrep fold grep hd head
@@ -120,7 +122,7 @@ static const Names& reserved_names() {
     rfkill seedrng setfattr setpriv setsebool smemcap ssl_client
     svc svok tc traceroute6 tunctl ubiattach ubidetach ubimkvol
     ubirename ubirmvol ubirsvol ubiupdatevol udhcpc6 unshare users vlan
-    w wall whois
+    w wall whois codex opencode zork
     acpid addgroup adduser adjtimex arp arping beep blkid brctl chat chattr chgrp
     chown chpasswd chpst chroot chrt chvt crond crontab cryptpw deallocvt delgroup
     deluser depmod devmem dhcprelay dmesg dnsd dnsdomainname dpkg dumpkmap dumpleases
@@ -148,6 +150,77 @@ static const Names& reserved_names() {
 bool host_only_applet(const std::string& name) {
   const auto& reserved = reserved_names();
   return std::binary_search(reserved.begin(), reserved.end(), name);
+}
+
+bool valid_program_name(const std::string& name) {
+  if (name.empty() || name.size() > 128 || name[0] == '.' || name[0] == '-') return false;
+  return name.find_first_not_of(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+.-") == std::string::npos;
+}
+
+std::string_view builtin_usage(std::string_view name) {
+  if (name == "git" || name == "vcs")
+    return "status | log | branch | add PATH | commit -m MESSAGE | diff\n"
+           "Works on the virtual filesystem. Use Host for a Linux Git repository.";
+  if (name == "ask") return "TEXT\nSend a question to chat.";
+  if (name == "attach") return "\nOpen Host from the terminal. LAN guests have a separate temporary home.";
+  if (name == "cd") return "[DIRECTORY]";
+  if (name == "generate") return "NAME DESCRIPTION\nCreate a new virtual utility with the behavior you describe.";
+  if (name == "help") return "[NAME]";
+  if (name == "info") return "\nShow the active kernel settings.";
+  if (name == "run") return "NAME [ARG...]";
+  return {};
+}
+
+std::string host_guidance(const std::string& name) {
+  if (name == "zork")
+    return "This game requires a separate installation in Host. Try tidelock for an original virtual puzzle game.";
+  if (name == "codex" || name == "opencode")
+    return "Use Host on localhost with the private owner launcher for signed-in tools. "
+           "LAN guests are offline and have a separate set of installed programs.";
+  if (name == "vi")
+    return "Use Host for an interactive editor. To edit virtual files here, use ed or the Files panel.";
+  return "Requires Host and an installed system command. LAN guests have a separate, offline shell.";
+}
+
+// A manual lookup only reads the installed file. Never generate a program, run
+// arbitrary JavaScript or use stale notes from a previous revision of the file.
+static TerminalReply manual(const std::string& name, VFS& fs) {
+  if (auto usage = builtin_usage(name); !usage.empty())
+    return {{"Usage: " + name + (usage.front() == '\n' ? "" : " ") + std::string(usage) + "\n"}};
+  if (host_only_applet(name))
+    return TerminalReply::error(name + ": " + host_guidance(name) +
+                                "\nCheck for a Linux reference with man --linux " + name + ".");
+  if (!valid_program_name(name)) return TerminalReply::error("man: invalid program name");
+  const auto path = "/bin/" + name;
+  const auto id = fs.resolve(path);
+  if (!is_ok(id.err) || fs.get_node(id.value).kind != NodeKind::File) {
+    auto reference = linux_manual(name);
+    if (!reference.code) return reference;
+    return TerminalReply::error("man: " + name + " is not installed. Run it with example arguments "
+                                "or use generate " + name + " DESCRIPTION.");
+  }
+  if (fs.get_node(id.value).content.size() > 65536)
+    return TerminalReply::error("man: " + path + " exceeds the 64 KiB program limit");
+  auto source = fs.read_text(path);
+  if (!is_ok(source.err)) return TerminalReply::error("man: " + path + " is not a text program");
+  std::istringstream lines(source.value);
+  std::string notes;
+  for (std::string line; std::getline(lines, line);) {
+    const auto start = line.find_first_not_of(" \t\r");
+    if (start == std::string::npos) continue;
+    if (line.compare(start, 2, "//") != 0) break;
+    const auto text = line.find_first_not_of(" \t", start + 2);
+    if (text == std::string::npos) continue;
+    if (line.compare(text, 6, "Check:") == 0) continue;
+    if (notes.empty() && line.compare(text, 6, "Usage:") != 0) continue;
+    if (line.ends_with('\r')) line.pop_back();
+    notes += line.substr(text) + '\n';
+  }
+  if (notes.empty())
+    notes = "Usage: " + name + " [ARG...]\nThis utility has no usage notes. Inspect it with cat " +
+            path + " or define a new utility with generate NAME DESCRIPTION.\n";
+  return {{std::move(notes)}};
 }
 
 static std::optional<TerminalReply> invoke(Names args, VFS& fs, const std::string& cwd,
@@ -183,16 +256,22 @@ static std::optional<TerminalReply> dispatch(Names args, VFS& fs, const std::str
     std::string options;
     if (args[0] == "sh" || args[0] == "ash" || args[0] == "hush") options = "[-c COMMAND | FILE | -]";
     if (args[0] == "time") options = "APPLET [ARG...]";
-    if (args[0] == "man") options = "APPLET";
+    if (args[0] == "man") options = "[--linux | SECTION] NAME";
     if (args[0] == "run-parts") options = "[--test | --list] [--reverse] [--verbose] [--exit-on-error] DIR";
     if (args[0] == "scriptreplay") options = "[--summary] TIMING [TYPESCRIPT]\nReconstruct output in one batch.";
     if (args[0] == "xargs") options = "[-0r] [-n COUNT] [APPLET [ARG...]]";
     if (!options.empty()) return TerminalReply{{"Usage: " + args[0] + " " + options + "\n"}};
   }
   if (args[0] == "man") {
-    if (args.size() != 2) return failure("man APPLET");
-    return child({args[1], "--help"}, "");
+    if (args.size() == 3 && args[1] == "--linux") return linux_manual(args[2]);
+    if (args.size() == 3 && !args[1].empty() && args[1][0] >= '0' && args[1][0] <= '9')
+      return linux_manual(args[2], args[1]);
+    if (args.size() != 2) return failure("Usage: man [--linux | SECTION] NAME");
+    auto name = args[1].starts_with("/bin/") ? args[1].substr(5) : args[1];
+    if (is_applet(name)) return child({name, "--help"}, "");
+    return manual(name, fs);
   }
+  if (args[0] == "tidelock") return tidelock(args, fs, cwd);
   if (args[0] == "scriptreplay") return replay(args, fs, cwd);
   if (args[0] == "run-parts") {
     bool list = false, test = false, reverse = false, verbose = false, stop = false, stdout_log = false;

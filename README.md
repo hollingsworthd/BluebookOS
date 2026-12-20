@@ -52,7 +52,44 @@ These are independent implementations of commands from the [BusyBox reference](h
 
 ### Generate a program once
 
-With a model connected, try `slugify "My first document"` and then `slugify "A second heading"`. An unknown program name triggers one generation request with that name and the first example arguments. **Keep secrets out of first-use arguments.** Piped text stays local. Use `ask TEXT` for chat. Use the Chat panel or ask the kernel to call `kernel_generate` with kind `utility`, a new name and a description for more control.
+With a model connected, try `slugify "My first document"` and then `slugify "A second heading"`. A new program name triggers one generation request with that name and the first example arguments. **Keep secrets out of first-use arguments and descriptions.** Piped text stays local. Use `ask TEXT` for chat.
+
+For an ambiguous name, tell the generator how the utility should work. For example, try the following in the virtual terminal.
+
+```sh
+generate shout "Join the arguments with spaces and print them in uppercase"
+man shout
+shout hello again
+```
+
+`generate` preserves installed files. If a name is already taken, choose a new name or move the old source aside before defining it with a new description. Keeping a copy at `/home/user/.saved-utilities/NAME.js` disables automatic generation for that name until you explicitly use `generate NAME DESCRIPTION`. The saved file stays intact.
+
+While the model writes code, BluebookOS shows the program name, line number and latest source in a temporary preview. The web terminal shows it above the command field. The native desktop uses the window title while busy and the status bar after completion. WebAssembly uses a strip below the desktop. The preview stays out of command output, pipelines, files and chat history.
+
+Before installing or restoring a generated utility or script, BluebookOS runs two examples in separate QuickJS instances. Each `// Check:` comment supplies JSON fields `argv`, `stdin` and `stdout`. The examples need different inputs, different nonempty results, exit status zero and no diagnostics. BluebookOS checks for placeholder messages and compares actual output with each prediction, allowing one final newline. Missing or failed checks, interrupted generation and a nonzero first run leave the program uninstalled. Later errors leave successful installations intact. The model supplies the examples, so these checks do not prove the program implements every part of a request.
+
+Clients can request live updates by sending `"stream": true` with `POST /api/input`. The daemon returns newline-delimited JSON with one or more `progress` records during code generation and a final `result` record. Commands that generate no code return just the result. Omit `stream` for the single JSON response.
+
+`man NAME`, `help NAME`, `NAME -h` and `NAME --help` read a utility’s leading `// Usage:` comment and the following comment lines. If the utility has no notes, inspect its source with `cat /bin/NAME`. Asking `how do I use command NAME?` with or without `ask` also looks up the manual locally. These lookups work offline and never execute the utility.
+
+### Linux manual references
+
+Use `man ls` to see the options supported by the virtual command. Use `man --linux ls` for the Linux reference, or specify a section as in `man 2 open`. Linux manuals can describe features outside the virtual runtime. Long pages can be piped to `head` or `grep`. When generating a new utility, the model receives a bounded excerpt from a matching offline command manual if available.
+
+On Linux, run [the importer](deploy/import-manuals) from the checkout under the daemon account. It reads the signed Debian trixie main indexes for the host architecture, imports the English [Linux manuals](https://packages.debian.org/trixie/manpages) and [development manuals](https://packages.debian.org/trixie/manpages-dev), common commands and installed system pages. Other indexed pages link to [Debian Manpages](https://manpages.debian.org/). Add a package with `--package NAME`. No root access is needed.
+
+```sh
+deploy/import-manuals
+deploy/import-manuals --package tmux
+```
+
+The importer requires Python 3.9+, APT, dpkg and gpgv. It obtains mandoc and the Debian archive keyring temporarily from APT if needed. The native desktop and daemon read `$BLUEBOOKOS_HOME/manuals.sqlite` on demand. A standalone WASM installation uses its own browser storage. It does not automatically share the daemon’s reference database.
+
+### Tidelock
+
+Type `tidelock` to play an original puzzle game offline. Restore a coastal gauge by adjusting the water level, exploring the station and fitting its missing parts. Try `tidelock look`, `tidelock use drain` and `tidelock west`. Use `tidelock hint` for the next move. Progress lives in the shared virtual file `/home/user/.tidelock.json`. Use `tidelock restart` to start over.
+
+### Utility runtime
 
 BluebookOS compiles the generated JavaScript with QuickJS-NG. The portable source lives at `/bin/NAME` in the virtual filesystem, with a source envelope in `/var/cache` and private bytecode in SQLite. The source hash, engine version and target ABI select bytecode. The cache has no expiry. An edited program or incompatible bytecode compiles locally from source. New arguments execute the same program in a fresh JS realm. Invalid first runs do not install anything. The kernel stages successful installations for VCS.
 
@@ -97,11 +134,25 @@ When distributing either build, copy its complete installation directory under `
 
 ### Interactive host terminals
 
+| Terminal | How to open it | Files and tools |
+| --- | --- | --- |
+| Virtual | Start BluebookOS or disconnect Host | Virtual files, compiled programs, generated utilities and virtual `git` |
+| Host (Guest) | Select Host over private LAN HTTPS | Temporary Linux home, offline system tools and a fresh local repository when Git is installed |
+| Host (Owner) | Use the native desktop or the private launcher on localhost | The real server account, its projects, configured network and signed-in tools |
+
+Run `command -v git codex opencode` in either Linux shell to see which executables it can find. For online requests and project work in Codex or OpenCode, use **Host (Owner)**. The default owner shell adds existing `~/.local/bin` and `~/.opencode/bin` directories after its inherited search path.
+
 The toolbar supports tabs, copy and paste, search, clear, text size and expansion. The native desktop and WASM use libvterm. The web shell uses xterm.js. Host sessions have their own screen and input, including alternate-screen applications, mouse reporting, bracketed paste and terminal resizing. The browser also has a mobile key row. Click **Host** to connect. On the trusted LAN the session opens immediately. Local owner terminals ask for confirmation. Click **Host** again or press **Ctrl Shift D** to disconnect.
 
 **Local Host runs real programs with the desktop or daemon account's permissions.** LAN sessions run in separate temporary Linux environments as described under [private LAN access](#private-lan-access). Disconnecting ends the terminal session. Background jobs and changes already made on the host can persist. By default BluebookOS opens `$SHELL` or `/bin/sh`. Pass `--terminal /absolute/path/to/cli` to either native executable to launch a particular installed CLI. Its credentials and dependencies must already be available to the account.
 
 For local owner access in the browser, open `~/.bluebookos/host-9601.html` on the host computer. The daemon creates a private launcher on each start, using your selected home and port. The web terminal also lets you select this file from **Host** or **LAN**. Keep it private. It authenticates the browser tab until you close the tab or restart the daemon. The native desktop opens its PTY directly.
+
+For remote owner access with the default server home and port, run [open-owner](deploy/open-owner) from the checkout on your workstation. Substitute your known SSH host. The helper opens a browser through the SSH tunnel using a temporary private launcher. Select **Host (Owner)** and confirm. Keep the tunnel running while you work. Press **Ctrl+C** in the workstation terminal to close it and remove the private copy. After a daemon restart, start a new tunnel. Anyone with the launcher and access to the local port can run commands as the owner.
+
+```sh
+./deploy/open-owner linux-host
+```
 
 ### Verification
 
@@ -109,6 +160,7 @@ For local owner access in the browser, open `~/.bluebookos/host-9601.html` on th
 python3 -B tests/test_terminal.py
 python3 -B tests/test_host.py
 python3 -B tests/test_lan.py
+python3 -B tests/test_manuals.py
 BLUEBOOKOS_NGINX=/path/to/nginx python3 -B tests/test_https_host.py
 # On the Linux server with Bubblewrap and systemd
 python3 -B tests/test_lan_process.py
@@ -197,6 +249,15 @@ Use Python 3.9+, iproute2 and an nginx build with HTTPS support. Install nginx a
 Click **Host** to connect directly. The browser forwards input and resize events through nginx to the daemon. The daemon streams terminal output back as the command runs. The normal BluebookOS prompt still runs compiled applets and cached plugins. Host traffic stays separate from the model and the virtual filesystem.
 
 Each LAN tab gets its own Linux process with a private terminal, temporary home and temporary files. System programs run on the server. The guest cannot use the owner’s files, credentials or external network. Disconnecting discards the guest's files. The owner can use **LAN** on loopback to see and disconnect active visitors. Four terminals can run at once.
+
+To add tools for guests, run [the staging helper](deploy/stage-guest-tools) on the Linux server. For a machine without system Git, the first command below downloads the Ubuntu package and extracts the binary and template data. The second command stages existing native CLI binaries. If your installation uses launch scripts, supply the underlying Linux binaries as `codex=/path/to/binary` and `opencode=/path/to/binary`.
+
+```sh
+deploy/stage-guest-tools --apt-git
+deploy/stage-guest-tools codex opencode
+```
+
+New guest sessions mount the selected executables from `build/guest-tools` read-only. The guest can run offline operations such as `git status`, `codex --version` and `opencode --help`. Staging binaries does not share logins, home directories or network access.
 
 The Linux unit selects [the guest launcher](deploy/bluebookos-guest) with `--lan-terminal`. The launcher uses [Bubblewrap](https://github.com/containers/bubblewrap) with unprivileged namespaces and a [systemd user scope](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html) with CPU, memory and task limits. It requires Bash, Bubblewrap with `--disable-userns`, systemd and the Ubuntu-style paths in the launcher. These programs are provided by the Linux host. Keep the listener on trusted subnets. Do not point `--lan-terminal` at a login shell or a program with unrestricted access to the account. Omitting it disables LAN terminals. The local `--terminal` command is independent.
 

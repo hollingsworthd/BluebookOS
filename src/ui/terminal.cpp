@@ -43,7 +43,10 @@ struct Tab {
   bool searching = false, focus_input = true, selected = false;
   VTermPos start{}, end{};
 
-  Tab() { shell.line("Type a program name to run it. Use help for commands or ask for chat."); }
+  Tab() {
+    shell.line("Use help for commands, man NAME for usage or ask TEXT for chat.");
+    shell.line("Create a text utility with generate NAME DESCRIPTION. Try tidelock to play.");
+  }
   TerminalEmulator& term() { return host ? *host : shell; }
 
   void reset_view() {
@@ -367,11 +370,14 @@ void toolbar(Tab& tab, float& font_size) {
   };
   bool attached = tab.host != nullptr;
   bool running = tab.pty.running();
+  const bool guest = lan_terminal();
+  const char* host_label = guest ? "Host (Guest)" : "Host (Owner)";
+  if (attached) host_label = running ? "Close Host" : "Host ended | Return";
   ImGui::PushStyleColor(ImGuiCol_Button, attached ? IM_COL32(183, 69, 29, 255) : IM_COL32(57, 57, 76, 255));
-  if (button(attached ? (running ? "Host on | Close" : "Ended | Return") : "Host off",
+  if (button(host_label,
              attached ? "Close host session and return to BluebookOS (Ctrl+Shift+D)" :
-             lan_terminal() ? "Send input to an isolated session on this server and see live output" :
-                        "Open a terminal on the host machine")) {
+             guest ? "Open a temporary, offline Linux guest terminal on this server" :
+                     "Open an owner terminal with the host account's permissions")) {
     if (attached) tab.close();
     else tab.request_host();
   }
@@ -409,6 +415,22 @@ void toolbar(Tab& tab, float& font_size) {
     ImGui::Separator();
     ImGui::TextUnformatted("help        List commands\nask TEXT    Send a chat message\nUp / Down   Recall commands\nattach      Open a host session");
     ImGui::Spacing();
+    ImGui::TextUnformatted("Host access");
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 390);
+    if (guest) {
+      ImGui::TextUnformatted("Guest opens an offline Linux shell without owner credentials. "
+                             "Disconnecting deletes guest files. For owner tools, open localhost "
+                             "with the private owner file, directly or over an SSH tunnel.");
+    } else {
+      ImGui::TextUnformatted("Owner opens a real terminal with the host account's tools and permissions.");
+#ifdef BLUEBOOKOS_WASM
+      ImGui::TextUnformatted("Use the current private owner file to open BluebookOS on localhost.");
+#endif
+    }
+    ImGui::TextUnformatted("In the shell, use command -v git codex opencode to check which tools are installed.");
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
     ImGui::TextUnformatted("Terminal shortcuts");
     ImGui::Separator();
     ImGui::TextUnformatted("Drag           Select text\nShift + drag   Select with app mouse mode\nShift + PgUp / PgDn   Scroll by a page\nCtrl + Shift + C / V  Copy / paste\nCtrl + Shift + F      Find\nCtrl + Shift + D      Close host session\nF11                   Expand or restore");
@@ -440,7 +462,7 @@ void host_confirmation(Tab& tab) {
   if (!ImGui::BeginPopupModal("Enable host access?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     return;
   ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 330);
-  ImGui::TextUnformatted("This opens a real terminal on the host computer. Commands run with your account's permissions and can change host files. BluebookOS plugins stay isolated.");
+  ImGui::TextUnformatted("This opens an owner terminal. Commands run with the host account's permissions and can change real files. BluebookOS plugins stay isolated.");
   ImGui::PopTextWrapPos();
   ImGui::Spacing();
   if (ImGui::Button("Cancel") || pressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
@@ -496,7 +518,7 @@ void render_terminal(UiContext& ctx) {
     ImGui::SetItemTooltip("New terminal");
     for (size_t i = 0; i < tabs.size(); ++i) {
       bool open = true;
-      std::string label = (tabs[i]->host ? "Host " : "BluebookOS ") + std::to_string(i + 1)
+      std::string label = (tabs[i]->host ? (lan_terminal() ? "Guest " : "Owner ") : "BluebookOS ") + std::to_string(i + 1)
                         + "###terminal_" + std::to_string(i);
       if (ImGui::BeginTabItem(label.c_str(), tabs.size() > 1 && !tabs[i]->host ? &open : nullptr)) {
         active = i;

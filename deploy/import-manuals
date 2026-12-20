@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Build BluebookOS's offline index from Debian stable and installed manuals."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import gzip
+import hashlib
+import io
+import lzma
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from urllib.parse import quote
+from urllib.request import urlopen
+
+SUITE = "trixie"
+MIRROR = "https://deb.debian.org/debian/"
+BASE = f"dists/{SUITE}/"
+CORE = """manpages manpages-dev coreutils findutils sed grep gawk mawk ed bash dash
+git-man less vim-common nano tar xz-utils gzip bzip2 unzip zip util-linux
+bsdutils bsdextrautils procps iproute2 dpkg apt file bc diffutils patch
+curl wget jq openssh-client openssh-server hostname make net-tools rsync
+iputils-ping man-db time mount libc-bin lzop cpio busybox openssl
+python3-minimal python3.13-minimal python-is-python3 perl-base
+netcat-openbsd systemd systemd-sysv passwd gpg bsdgames moreutils
+bind9-dnsutils ripgrep fd-find tree sqlite3 xxd zstd lsb-release groff groff-base
+mandoc whois units dos2unix figlet cowsay fortune-mod toilet ipcalc sysstat rename
+ncal lsof strace htop parallel""".split()
+PAGE = re.compile(r"usr/share/man/man[1-9]/([^/]+)\.([1-9][A-Za-z0-9+]*)(?:\.gz)?$")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS manuals(name TEXT, section TEXT, text TEXT, source TEXT,
+    PRIMARY KEY(name,section)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS catalog(name TEXT, section TEXT, package TEXT, source TEXT,
+    PRIMARY KEY(name,section)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS imported(package TEXT PRIMARY KEY, digest TEXT);
+CREATE TABLE IF NOT EXISTS aliases(name TEXT, section TEXT, target TEXT, target_section TEXT, source TEXT,
+    PRIMARY KEY(name,section)) WITHOUT ROWID;
+"""
+
+
+def dependencies(tmp):
+    keyring = Path("/usr/share/keyrings/debian-archive-keyring.gpg")
+    renderer = shutil.which("mandoc")
+    missing = []
+    if not keyring.is_file():
+        missing.append("debian-archive-keyring")
+        keyring = tmp / "usr/share/keyrings/debian-archive-keyring.gpg"
+    if not renderer:
+        missing.append("mandoc")
+        renderer = tmp / "usr/bin/mandoc"
+    # Use the host's authenticated APT metadata. No package installation.
+    if missing:
+        subprocess.run(["apt-get", "download", *missing], cwd=tmp, check=True)
+        for package in tmp.glob("*.deb"):
+            subprocess.run(["dpkg-deb", "-x", package, tmp], check=True)
+    return keyring, renderer
+
+
+def fetch(path, dest, size, digest=None):
+    for attempt in range(3):
+        try:
+            sha = hashlib.sha256()
+            with urlopen(MIRROR + path, timeout=45) as response, dest.open("wb") as out:
+                while chunk := response.read(256 * 1024):
+                    if out.tell() + len(chunk) > size:
+                        raise ValueError(f"Oversized Debian file {path}")
+                    out.write(chunk)
+                    sha.update(chunk)
+            if digest and (dest.stat().st_size != size or sha.hexdigest() != digest):
+                raise ValueError(f"Debian checksum mismatch for {path}")
+            return dest
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def source(name, section, package):
+    return f"https://manpages.debian.org/{SUITE}/{package}/{quote(name, safe='+')}.{section}.en.html"
+
+
+def catalog_rows(contents):
+    for line in contents:
+        if not line.startswith(b"usr/share/man/man"):
+            continue
+        path, owners = line.decode("utf-8", "replace").rsplit(None, 1)
+        match = PAGE.fullmatch(path)
+        if match:
+            name, section = match.groups()
+            for item in owners.split(","):
+                package = item.rsplit("/", 1)[-1]
+                yield name, section, package, source(name, section, package)
+
+
+def index(db, tmp, keyring):
+    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
+    release = fetch(BASE + "InRelease", tmp / "InRelease", 4 * 1024 * 1024)
+    subprocess.run(["gpgv", "--keyring", keyring, release], check=True)
+    signed = release.read_text()
+    if f"\nCodename: {SUITE}\n" not in signed:
+        raise ValueError("Unexpected Debian release")
+    checks = {name: (int(size), sha) for sha, size, name in
+              re.findall(r"^ ([0-9a-f]{64})\s+(\d+) (\S+)$", signed, re.M)}
+
+    def get(path):
+        return fetch(BASE + path, tmp / Path(path).name, *checks[path])
+
+    owners = set()
+    db.execute("DELETE FROM catalog")
+    for cpu in (arch, "all"):
+        with gzip.open(get(f"main/Contents-{cpu}.gz")) as contents:
+            for row in catalog_rows(contents):
+                owners.add(row[2])
+                db.execute("INSERT OR IGNORE INTO catalog VALUES(?,?,?,?)", row)
+    packages = {}
+    with lzma.open(get(f"main/binary-{arch}/Packages.xz"), "rt") as stream:
+        record = {}
+        for line in stream:
+            if line == "\n":
+                packages[record["Package"]] = record["Filename"], int(record["Size"]), record["SHA256"]
+                record = {}
+            elif line.startswith(("Package:", "Filename:", "Size:", "SHA256:")):
+                key, value = line.rstrip().split(": ", 1)
+                record[key] = value
+    db.commit()
+    return packages, owners
+
+
+def pages(package):
+    # Stream the payload. Never unpack executables, follow links, or run
+    # maintainer scripts from documentation packages.
+    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", package], stdout=subprocess.PIPE) as proc:
+        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
+            for entry in archive:
+                match = PAGE.fullmatch(entry.name.removeprefix("./"))
+                if not match:
+                    continue
+                if entry.islnk() or entry.issym():
+                    yield match.groups(), (".so " + entry.linkname).encode()
+                elif entry.isfile() and entry.size <= 8 * 1024 * 1024:
+                    yield match.groups(), archive.extractfile(entry).read()
+        proc.stdout.read()
+        if proc.wait():
+            raise ValueError(f"Could not read {package}")
+
+
+def local_pages(root, db):
+    root = root.resolve()
+    for path in sorted(root.glob("man[1-9]/*")):
+        match = PAGE.fullmatch("usr/share/man/" + str(path.relative_to(root)))
+        if not match or db.execute("SELECT 1 FROM manuals WHERE name=? AND section=?", match.groups()).fetchone():
+            continue
+        target = path.resolve()
+        if target.is_relative_to(root) and target.is_file() and target.stat().st_size <= 8 * 1024 * 1024:
+            yield match.groups(), target.read_bytes()
+
+
+def render(renderer, cwd, data):
+    if data.startswith(b"\x1f\x8b"):
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            data = stream.read(8 * 1024 * 1024 + 1)
+        if len(data) > 8 * 1024 * 1024:
+            raise ValueError("Manual exceeds 8 MiB")
+    # Resolve aliases only against the indexed manuals. Never read arbitrary
+    # files referenced by a roff include.
+    alias = re.fullmatch(rb"\s*\.so\s+([^\s]+)\s*", re.sub(rb'(?m)^\.\\["#].*$', b"", data))
+    if alias:
+        name = alias[1].decode("utf-8", "replace").rsplit("/", 1)[-1]
+        match = PAGE.fullmatch("usr/share/man/man1/" + name)
+        return match.groups() if match else None
+    data = re.sub(rb"(?m)^[.'](?:so|mso)\s+.*$", b"", data)
+    result = subprocess.run([renderer, "-Tutf8"], cwd=cwd, input=data,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+    text = re.sub(r".\x08", "", result.stdout.decode("utf-8", "replace"))
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text).strip()
+
+
+def store(db, entries, package, renderer, cwd):
+    for (name, section), data in entries:
+        origin = source(name, section, package) if package else f"System manual {name}({section})"
+        try:
+            result = render(renderer, cwd, data)
+        except (gzip.BadGzipFile, EOFError, ValueError, subprocess.TimeoutExpired) as error:
+            print(f"Skipping {name}({section}): {error}", file=sys.stderr)
+            continue
+        if isinstance(result, tuple):
+            db.execute("INSERT OR REPLACE INTO aliases VALUES(?,?,?,?,?)", (name, section, *result, origin))
+        elif result:
+            db.execute("INSERT OR REPLACE INTO manuals VALUES(?,?,?,?)", (name, section, result, origin))
+
+
+def resolve_aliases(db):
+    while db.execute("""INSERT OR IGNORE INTO manuals
+            SELECT a.name,a.section,m.text,a.source FROM aliases a
+            JOIN manuals m ON m.name=a.target AND m.section=a.target_section""").rowcount:
+        pass
+
+
+def build(db, tmp, args):
+    keyring, renderer = dependencies(tmp)
+    cwd = tmp / "render"
+    cwd.mkdir()
+    db.executescript(SCHEMA)
+    packages, owners = index(db, tmp, keyring)
+    wanted = set(CORE + args.package)
+    if args.all:
+        wanted.update(owners)
+    missing = wanted.difference(packages)
+    if missing:
+        raise ValueError(f"Unknown Debian packages: {', '.join(sorted(missing))}")
+    imported = dict(db.execute("SELECT package,digest FROM imported"))
+    jobs = sorted(pkg for pkg in wanted if imported.get(pkg) != packages[pkg][2])
+    size = sum(packages[pkg][1] for pkg in jobs)
+    print(f"Fetching {len(jobs)} packages ({size / 2**20:.1f} MiB)", flush=True)
+
+    def download(pkg):
+        return fetch(packages[pkg][0], tmp / (pkg + ".deb"), *packages[pkg][1:])
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for offset in range(0, len(jobs), 12):
+            batch = jobs[offset:offset + 12]
+            for pkg, archive in zip(batch, pool.map(download, batch)):
+                with db:
+                    store(db, pages(archive), pkg, renderer, cwd)
+                    db.execute("INSERT OR REPLACE INTO imported VALUES(?,?)", (pkg, packages[pkg][2]))
+                archive.unlink()
+            print(f"Processed {offset + len(batch)}/{len(jobs)}", flush=True)
+    with db:
+        resolve_aliases(db)
+        store(db, local_pages(Path("/usr/share/man"), db), None, renderer, cwd)
+        resolve_aliases(db)
+    for table in ("catalog", "manuals"):
+        print(table, db.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    home = Path(os.environ.get("BLUEBOOKOS_HOME") or Path.home() / ".bluebookos")
+    parser.add_argument("--output", type=Path, default=home / "manuals.sqlite")
+    parser.add_argument("--package", action="append", default=[], help="additional Debian package (repeatable)")
+    parser.add_argument("--all", action="store_true", help="all indexed Debian packages (roughly 17 GiB download)")
+    args = parser.parse_args()
+    os.umask(0o077)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    # Publish only a complete build. Restart an interrupted run from the
+    # last successfully imported package without disturbing the live reader.
+    partial = args.output.with_suffix(args.output.suffix + ".partial")
+    if args.output.exists() and not partial.exists():
+        shutil.copyfile(args.output, partial)
+    with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(partial)) as db:
+        build(db, Path(tmp), args)
+    partial.replace(args.output)
+
+
+if __name__ == "__main__":
+    main()

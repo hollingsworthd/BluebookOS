@@ -101,7 +101,11 @@ Err LLMClient::chat(const std::vector<ChatMessage>& messages,
       if (choices.empty()) return;  // Optional usage event.
       auto& choice = choices.at(0);
       auto& message = choice.at(stream ? "delta" : "message");
-      if (choice["finish_reason"].is_string()) complete = true;
+      if (choice["finish_reason"].is_string()) {
+        const auto& reason = choice["finish_reason"];
+        if (reason != "stop" && reason != "tool_calls") malformed = true;
+        complete = true;
+      }
       if (message["content"].is_string()) {
         auto text = message["content"].get<std::string>();
         out.text += text;

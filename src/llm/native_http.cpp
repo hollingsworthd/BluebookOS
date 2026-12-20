@@ -41,27 +41,42 @@ public:
     cli->set_connection_timeout(5, 0);
     cli->set_read_timeout(600, 0);
 
-    httplib::Headers h;
-    for (auto& kv : headers) h.emplace(kv.first, kv.second);
+    httplib::Request req;
+    req.method = "POST";
+    req.path = path;
+    req.body = body;
+    for (const auto& [key, value] : headers) req.set_header(key, value);
+    if (!req.has_header("Content-Type")) req.set_header("Content-Type", "application/json");
+    // Feed the SSE parser as bytes arrive. A 400 response is JSON, even
+    // when we requested an event stream, and must never reach the parser.
+    std::string error_body;
+    req.response_handler = [&](const httplib::Response& response) {
+      last_status_ = response.status;
+      return true;
+    };
+    req.content_receiver = [&](const char* data, size_t n, uint64_t, uint64_t) {
+      if (last_status_ == 200 && on_chunk) on_chunk(data, n);
+      if (last_status_ == 400) error_body.append(data, n);
+      return true;
+    };
 
     {
       std::lock_guard lock(mutex_);
       if (stopping_) return Err::Http;
       current_ = cli;
     }
-    auto res = cli->Post(path, h, body, "application/json");
+    auto res = cli->send(req);
     if (res) {
       last_status_ = res->status;
       // llama.cpp distinguishes a context overflow from other bad requests.
       // Only this specific error can be fixed by retrying with less history.
       if (res->status == 400) {
-        auto response = json::parse(res->body, nullptr, false);
+        auto response = json::parse(error_body, nullptr, false);
         if (response.contains("error") && response["error"].contains("type") &&
             response["error"]["type"] == "exceed_context_size_error")
           return Err::ContextExceeded;
       }
       if (res->status != 200) return Err::Http;
-      if (on_chunk && !res->body.empty()) on_chunk(res->body.data(), res->body.size());
     } else {
       last_status_ = 0;
       auto err = res.error();

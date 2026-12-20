@@ -125,6 +125,9 @@ set(KERNEL_SRCS
   src/kernel/proc.cpp src/kernel/proc.hpp
   src/kernel/cache.cpp src/kernel/cache.hpp
   src/kernel/plugins.cpp
+  src/kernel/generation.cpp src/kernel/generation.hpp
+  src/kernel/manuals.cpp src/kernel/manuals.hpp
+  src/kernel/tidelock.cpp src/kernel/tidelock.hpp
   src/kernel/applets.cpp src/kernel/applets.hpp
   src/kernel/shell.cpp src/kernel/shell.hpp
   src/kernel/file_applets.cpp src/kernel/text_applets.cpp
@@ -258,7 +261,7 @@ install(FILES "${CMAKE_BINARY_DIR}/licenses.txt" "${CMAKE_BINARY_DIR}/dependency
               LICENSE THIRD_PARTY.md DESTINATION .)
 
 enable_testing()
-set(BLUEBOOKOS_TESTS test_plugins test_terminal_emulator test_file_applets test_text_applets
+set(BLUEBOOKOS_TESTS test_plugins test_tidelock test_terminal_emulator test_file_applets test_text_applets
                    test_archive_applets test_misc_applets test_filter_applets test_lzop_applets test_persistence)
 if(NOT BLUEBOOKOS_WASM)
   list(APPEND BLUEBOOKOS_TESTS test_hash test_vfs test_vcs test_prompt test_tools)

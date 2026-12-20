@@ -1,4 +1,7 @@
 #include "kernel/tools.hpp"
+#include "kernel/applets.hpp"
+#include "kernel/generation.hpp"
+#include "prompt/assemble.hpp"
 #include "core/hash.hpp"
 #include "core/time.hpp"
 #include "util/path.hpp"
@@ -157,6 +160,8 @@ Result<json> Tools::do_fs_read(const json& a) {
 Result<json> Tools::do_fs_write(const json& a) {
   Result<json> r; r.value = json::object();
   std::string path = resolve_cwd(cwd_, a.value("path", ""));
+  if (path.starts_with("/bin/"))
+    return {Err::Tool, {}, "Use kernel_generate to install a verified program"};
   bool mkdirs = a.value("mkdirs", false);
   ByteVec data;
   if (a.contains("base64")) data = base64_decode(a["base64"].get<std::string>());
@@ -198,6 +203,8 @@ Result<json> Tools::do_fs_rename(const json& a) {
   Result<json> r; r.value = json::object();
   std::string src = resolve_cwd(cwd_, a.value("src", ""));
   std::string dst = resolve_cwd(cwd_, a.value("dst", ""));
+  if (dst.starts_with("/bin/") && !src.starts_with("/bin/"))
+    return {Err::Tool, {}, "Use kernel_generate to install a verified program"};
   auto rn = vfs_.rename(src, dst);
   if (!is_ok(rn.err)) { r.err = rn.err; r.msg = rn.msg; return r; }
   event("fs.rename " + src + " -> " + dst);
@@ -329,7 +336,10 @@ Result<json> Tools::do_kernel_generate(const json& a) {
   std::string spec = a.value("spec", "");
   if (kind.empty() || name.empty()) { r.err = Err::Tool; r.msg = "kind+name required"; return r; }
 
-  if (kind == "utility" || kind == "plugin") return plugin(name, spec, nullptr);
+  if (kind == "utility" || kind == "plugin" || kind == "script")
+    return plugin(name, spec, nullptr, {}, kind == "script");
+  if ((kind != "app" && kind != "icon" && kind != "wallpaper") || !valid_program_name(name))
+    return {Err::Tool, {}, "Invalid artifact kind or name"};
 
   std::string key = sha256_hex(kind + "\n" + name + "\n" + spec + "\n" + uni_hash_);
   std::string cache_path = "/var/cache/" + key;
@@ -348,29 +358,40 @@ Result<json> Tools::do_kernel_generate(const json& a) {
   std::string prompt = "Generate a " + kind + " named \"" + name + "\".\nSpec:\n" + spec +
                        "\nReply with JSON only: { \"files\": { \"relpath\": \"content\" } }. "
                        "For images use base64 data URLs.";
-  std::vector<ChatMessage> msgs = {{"user", prompt}};
+  if (kind == "app")
+    prompt += "\nProvide manifest.json and ui.json as JSON-encoded strings. Use a version 1 json-ui "
+              "manifest with this name and entry ui.json, and a widgets array with typed, named "
+              "elements (label, button, input, text or image, each with an id). No stubs or fake "
+              "actions. If this cannot be implemented, return NEEDS_SPEC.";
+  auto req = assemble(uni_, "Generate only the requested complete artifact.", {{"user", prompt}},
+                      llm_.config().context_tokens - llm_.config().max_tokens - 512);
+  if (req.messages.size() != 2) return {Err::ContextExceeded, {}, "Artifact request too long"};
   ChatResponse resp;
-  Err e = llm_.chat(msgs, {}, false, false,
-                    [](const std::string&) {}, [](const ToolCall&) {}, resp);
+  generation::Preview preview(name, progress_);
+  Err e = llm_.chat(req.messages, {}, kind == "app", false,
+                    [&](const std::string& delta) { if (kind == "app") preview.feed(delta); }, {}, resp);
   if (!is_ok(e) || !resp.ok) { r.err = Err::Llm; r.msg = resp.error; return r; }
+  if (const auto first = resp.text.find_first_not_of(" \n\r\t");
+      first != resp.text.npos && resp.text.compare(first, 10, "NEEDS_SPEC") == 0)
+    return {Err::Tool, {}, "Describe a supported artifact in more detail. Nothing installed."};
 
   json files;
   try { files = json::parse(resp.text); } catch (...) {
     r.err = Err::Llm; r.msg = "generate: model did not return JSON"; return r;
   }
-  if (!files.contains("files")) { r.err = Err::Llm; r.msg = "generate: no files"; return r; }
+  if (!files.is_object() || !files["files"].is_object() || files["files"].empty())
+    return {Err::Llm, {}, "generate: no files"};
+  if (kind == "app" && !generation::valid_app(name, files["files"]))
+    return {Err::Tool, {}, "Incomplete or unsupported application. Nothing installed."};
 
   std::string dest;
   if (kind == "app") dest = "/apps/" + name;
   else if (kind == "icon") dest = "/usr/share/icons/" + name + ".png";
-  else if (kind == "wallpaper") dest = "/usr/share/wallpapers/" + name + ".png";
-  else dest = "/bin/" + name;
+  else dest = "/usr/share/wallpapers/" + name + ".png";
 
   bool any_written = false;
   for (auto& [relpath, content] : files["files"].items()) {
-    std::string fpath = (dest == "/bin/" + name || dest.find(".png") != std::string::npos)
-                            ? dest
-                            : (dest + "/" + relpath);
+    std::string fpath = kind == "app" ? dest + "/" + relpath : dest;
     std::string c = content.is_string() ? content.get<std::string>() : content.dump();
     ByteVec data(c.begin(), c.end());
     auto w = vfs_.write(fpath, data, Create::May, true);
@@ -408,6 +429,8 @@ Result<json> Tools::do_cache_get(const json& a) {
 Result<json> Tools::do_cache_put(const json& a) {
   Result<json> r; r.value = json::object();
   std::string key = a.value("key", "");
+  if (key.empty() || key == "." || key == ".." || key.find('/') != key.npos)
+    return {Err::InvalidPath, {}, "Invalid cache key"};
   std::string path = a.value("path", "");
   r = cache_.put(key, path);
   event("cache.put " + key);

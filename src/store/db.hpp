@@ -14,6 +14,7 @@ public:
   ~DB();
 
   Err open(const std::string& path);
+  Err open_readonly(const std::string& path);
   void close();
 
   // Execute a statement (no results).

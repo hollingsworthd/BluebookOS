@@ -11,9 +11,14 @@
     padding: 0.55rem 1rem; font: 14px monospace; color: white; background: #131318;
     border-bottom: 2px solid #ff2d95; border-radius: 4px; }
   output:empty { display: none; }
+  #generation { position: fixed; left: 0; right: 0; bottom: 0; pointer-events: none;
+    padding: 5px 10px; font: 14px/16px monospace; white-space: pre; overflow: hidden;
+    text-overflow: ellipsis; border-left: 3px solid #ff469f; background: #191921; color: #eeeef5; }
+  #generation:empty { display: none; }
 </style>
 <canvas id="canvas" tabindex="0" aria-label="BluebookOS desktop"></canvas>
 <output id="status">Starting BluebookOS…</output>
+<div id="generation"></div>
 <script src="bluebookos.js"></script>
 <script src="wasm.js"></script>
 </html>

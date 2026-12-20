@@ -105,6 +105,8 @@ def check_https(binary, tmp):
             res = conn.getresponse()
             data = res.read()
             assert res.status == status, (path, res.status, status)
+            if status == 200 and path in ("/", "/terminal.js"):
+                assert "no-store" in res.headers.get_all("Cache-Control", []), path
             if not local:
                 assert not res.getheader("Access-Control-Allow-Origin"), path
                 assert set(res.headers.get_all("X-Frame-Options", [])) == {"DENY"}, path
@@ -136,6 +138,7 @@ def check_https(binary, tmp):
         request("/api/pty", 403, {"type": "visitors"}, local=True,
                 headers={"X-BluebookOS-Owner": "invalid"})
         page = request("/", 200)
+        assert page == request("/", 200, local=True)
         assert b"<title>BluebookOS</title>" in page
         assert b'href="/licenses.txt"' in page
         assert b"WinJS" in request("/licenses.txt", 200)

@@ -4,6 +4,14 @@
 DB::DB() = default;
 DB::~DB() { close(); }
 
+Err DB::open_readonly(const std::string& path) {
+  if (sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+    close();
+    return Err::Sqlite;
+  }
+  return Err::Ok;
+}
+
 Err DB::open(const std::string& path) {
   int rc = sqlite3_open_v2(path.c_str(), &db_, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
   if (rc != SQLITE_OK) {

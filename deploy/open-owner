@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Open a private BluebookOS owner connection from an SSH client."""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import webbrowser
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("host", help="known SSH host, optionally user@host")
+    parser.add_argument("--no-browser", action="store_true", help="print the temporary launcher path only")
+    args = parser.parse_args()
+    config = subprocess.check_output(["ssh", "-G", "-T", "--", args.host])
+    local = "[::1]" if b"addressfamily inet6" in config.splitlines() else "127.0.0.1"
+    # Use a single authenticated connection for the launcher and port. If
+    # 9601 is already in use, never send the launcher to that other service.
+    command = [
+        "ssh", "-T", "-S", "none", "-o", "StrictHostKeyChecking=yes",
+        "-o", "ExitOnForwardFailure=yes", "-L", f"{local}:9601:127.0.0.1:9601",
+        "--", args.host,
+        r"""cat "$HOME/.bluebookos/host-9601.html" && printf '\n' && cat >/dev/null""",
+    ]
+    with tempfile.TemporaryDirectory(prefix="bluebookos-owner-") as tmp:
+        tunnel = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            # Never log the key or pass it on the browser command line.
+            data = tunnel.stdout.readline(4096)
+            fragment = re.search(rb'#owner=[a-f0-9]{48}"', data)
+            if not fragment or tunnel.poll() is not None:
+                raise SystemExit("Could not open the tunnel or read the current owner launcher.")
+            launcher = Path(tmp) / "host-9601.html"
+            launcher.write_bytes(b'<!doctype html><meta name=referrer content=no-referrer>'
+                                 b'<meta http-equiv=refresh content="0;url=http://' +
+                                 local.encode() + b':9601/' + fragment[0] + b'>')
+            launcher.chmod(0o600)
+            if args.no_browser or not webbrowser.open(launcher.as_uri()):
+                print(launcher, flush=True)
+            print("Select Host (Owner). Press Ctrl+C here to disconnect.", flush=True)
+            if tunnel.wait():
+                raise SystemExit("The SSH connection ended.")
+        except KeyboardInterrupt:
+            pass
+        finally:
+            tunnel.stdin.close()
+            tunnel.stdout.close()
+            if tunnel.poll() is None:
+                tunnel.terminate()
+            tunnel.wait()
+
+
+if __name__ == "__main__":
+    main()

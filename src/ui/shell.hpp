@@ -12,6 +12,7 @@
 #ifndef BLUEBOOKOS_WASM
 #include <chrono>
 #include <future>
+#include <mutex>
 #endif
 #include <string>
 #include <unordered_map>
@@ -56,8 +57,13 @@ public:
 private:
   UiContext ctx_;
 #ifndef BLUEBOOKOS_WASM
-  std::future<void> task_;
   std::chrono::steady_clock::time_point started_;
   bool showing_busy_ = false;
+  // Only the newest line crosses from the command worker to the UI thread.
+  std::mutex progress_mutex_;
+  std::string pending_progress_;
+  std::string preview_;
+  std::chrono::steady_clock::time_point preview_until_{};
+  std::future<void> task_;
 #endif
 };

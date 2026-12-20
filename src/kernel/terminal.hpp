@@ -34,6 +34,9 @@ struct TerminalReply {
   }
 };
 
+// Match a standalone question about a single command, without evaluating shell syntax.
+std::string usage_question(const std::string& text);
+
 TerminalReply run_terminal(const std::string& line, VFS& vfs, Kernel& kernel,
                            Persist& persist, InputMode mode = InputMode::Terminal,
                            TerminalSize size = {});

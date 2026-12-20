@@ -28,6 +28,7 @@ void UiContext::submit(std::function<void()> action) {
 #ifdef BLUEBOOKOS_WASM
   // Asyncify may suspend for fetch and IDBFS. Keep the Sokol callback
   // synchronous and block further frame submissions until both complete.
+  EM_ASM({ Module['bluebookosProgress']?.(""); });
   emscripten_async_call([](void* data) {
     auto& ctx = *static_cast<UiContext*>(data);
     auto* db = ctx.persist.db().handle();
@@ -36,6 +37,7 @@ void UiContext::submit(std::function<void()> action) {
     const auto cwd = session.cwd;
     const auto messages = session.history.size();
     ctx.pending();
+    EM_ASM({ Module['bluebookosProgress']?.(null); });
     // Running a cached command touches neither SQLite nor session.json.
     if (ctx.sync_failed || sqlite3_total_changes64(db) != changes ||
         session.cwd != cwd || session.history.size() != messages) {
@@ -58,8 +60,28 @@ bool Shell::busy() {
   // Keep the last rendered frame on screen while the worker owns the VFS,
   // session and output. The native event loop continues to run.
   using namespace std::chrono_literals;
-  if (task_.wait_for(0s) != std::future_status::ready) {
-    if (!showing_busy_ && std::chrono::steady_clock::now() - started_ > 150ms) {
+  const bool running = task_.wait_for(0s) != std::future_status::ready;
+  std::string update;
+  {
+    std::lock_guard lock(progress_mutex_);
+    update.swap(pending_progress_);
+  }
+  const bool changed = !update.empty();
+  if (changed) preview_ = std::move(update);
+  if (running) {
+    if (changed) {
+      // Sokol holds 127 bytes plus NUL. Keep the program and newest code
+      // visible, clipping in the middle at UTF-8 character boundaries.
+      std::string title = "BluebookOS — " + preview_;
+      if (title.size() > 127) {
+        size_t left = 54, right = title.size() - 70;
+        while ((title[left] & 0xc0) == 0x80) --left;
+        while ((title[right] & 0xc0) == 0x80) ++right;
+        title.replace(left, right - left, "…");
+      }
+      sapp_set_window_title(title.c_str());
+      showing_busy_ = true;
+    } else if (!showing_busy_ && std::chrono::steady_clock::now() - started_ > 150ms) {
       sapp_set_window_title("BluebookOS — Working…");
       showing_busy_ = true;
     }
@@ -68,11 +90,26 @@ bool Shell::busy() {
   if (showing_busy_) sapp_set_window_title("BluebookOS");
   showing_busy_ = false;
   task_.get();
+  if (!preview_.empty()) preview_until_ = std::chrono::steady_clock::now() + 1500ms;
   return false;
 #endif
 }
 
 void Shell::init() {
+#ifdef BLUEBOOKOS_WASM
+  // A suspended command cannot submit ImGui frames. The browser can still
+  // paint a text-only status strip as response chunks arrive.
+  ctx_.tools.set_progress([](const std::string& line) {
+    if (line.empty()) return;
+    EM_ASM({ Module['bluebookosProgress']?.(UTF8ToString($0)); }, line.c_str());
+  });
+#else
+  ctx_.tools.set_progress([this](const std::string& line) {
+    if (line.empty()) return;
+    std::lock_guard lock(progress_mutex_);
+    pending_progress_ = line;
+  });
+#endif
   auto& io = ImGui::GetIO();
   io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
   init_terminal();
@@ -144,6 +181,23 @@ void Shell::frame() {
     render_chat(ctx_);
   }
 
+#ifndef BLUEBOOKOS_WASM
+  // Keep the last line briefly, including generations that fit in a frame.
+  // Draw over the status bar so it never enters scrollback or the next task.
+  if (!preview_.empty() && (ctx_.pending || std::chrono::steady_clock::now() >= preview_until_))
+    preview_.clear();
+  if (!preview_.empty()) {
+    const auto* viewport = ImGui::GetMainViewport();
+    const auto corner = ImVec2(viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y);
+    const auto start = ImVec2(viewport->Pos.x, corner.y - ImGui::GetFrameHeight());
+    auto* draw = ImGui::GetForegroundDrawList();
+    draw->AddRectFilled(start, corner, ImGui::GetColorU32(ImGuiCol_MenuBarBg));
+    draw->AddRectFilled(start, {start.x + 3, corner.y}, ImGui::GetColorU32(ImGuiCol_CheckMark));
+    draw->AddText({start.x + 10, start.y + ImGui::GetStyle().FramePadding.y},
+                  ImGui::GetColorU32(ImGuiCol_Text), preview_.c_str());
+  }
+#endif
+
   simgui_flush();
   sg_pass pass_desc = {};
   pass_desc.action.colors[0].load_action = SG_LOADACTION_CLEAR;
@@ -173,4 +227,5 @@ void Shell::shutdown() {
     task_.get();
   }
 #endif
+  ctx_.tools.set_progress({});
 }

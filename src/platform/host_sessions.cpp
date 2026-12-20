@@ -111,7 +111,8 @@ public:
     }
 
     if (type == "open") {
-      if (!local && lan_terminal.empty()) return fail(403, "LAN terminal unavailable");
+      if (!local && lan_terminal.empty())
+        return fail(403, "Guest terminals are disabled. Ask the server owner to configure --lan-terminal.");
       if (sessions.size() >= 4) return fail(429, "Four host terminals are already open");
       const int cols = body.at("cols").get<int>();
       const int rows = body.at("rows").get<int>();

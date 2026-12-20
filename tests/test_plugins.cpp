@@ -1,6 +1,7 @@
 #include "kernel/applets.hpp"
 #include "core/hash.hpp"
 #include "kernel/js_runtime.hpp"
+#include "kernel/generation.hpp"
 #include "kernel/kernel.hpp"
 #include "fs/seed.hpp"
 
@@ -21,12 +22,21 @@ public:
            const std::string& body, std::function<void(const char*,size_t)> chunk) override {
     ++calls;
     const auto req = json::parse(body);
-    assert(!req.at("stream").get<bool>() && !req.contains("tools"));
+    assert(req.at("stream").get<bool>() && !req.contains("tools"));
     assert(req.at("messages").at(0).at("content").get<std::string>().starts_with(R"({"bluebookos_system":{}})"));
-    prompt = json::parse(req.at("messages").at(1).at("content").get<std::string>());
+    prompt = json::parse(req.at("messages").at(1).at("content").get<std::string>(), nullptr, false);
     if (source.empty()) return Err::Http;
-    auto response = json{{"choices", json::array({{{"message", {{"content", source}}}}})}}.dump();
-    chunk(response.data(),response.size());
+    for (size_t start = 0; start < source.size();) {
+      size_t end = std::min(source.size(), start + 13);
+      while (end < source.size() && (source[end] & 0xc0) == 0x80) ++end;
+      auto event = json{{"choices", json::array({{{"delta", {{"content", source.substr(start, end-start)}}}}})}};
+      auto response = "data: " + event.dump() + "\n\n";
+      chunk(response.data(), 4);
+      chunk(response.data()+4, response.size()-4);
+      start = end;
+    }
+    const std::string done = "data: [DONE]\n\n";
+    chunk(done.data(),done.size());
     return Err::Ok;
   }
 };
@@ -157,9 +167,181 @@ void commands(System& s) {
   assert(s.model->calls == 0);
   std::cout << applet_names().size() << " compiled commands dispatched offline\n";
 }
+
+void generation_checks(System& s) {
+  // A JS function returning status zero after announcing work isn't a program.
+  // Even self-consistent examples of those announcements must fail.
+  const std::string stub = R"(function main(argv) {
+    if (argv[0] === "export") return "File created successfully.";
+    if (argv[0] === "preview") return "Generating preview...";
+    return {stderr: "Unknown format", code: 1};
+  }
+// Check: {"argv":["export"],"stdin":"","stdout":"File created successfully."}
+// Check: {"argv":["preview"],"stdin":"","stdout":"Generating preview..."})";
+  const auto epoch = s.fs.epoch();
+  const auto staged = s.index.entries().size();
+  const auto writes = sqlite3_total_changes64(s.store.db().handle());
+  s.model->source = stub;
+  for (auto command : {"reportfmt export", "reportfmt preview", "generate reportfmt 'Format a report'"}) {
+    auto failed = s.run(command);
+    assert(failed.code && failed.output.front().find("Nothing installed") != std::string::npos);
+    assert(failed.output.front().find("File created successfully") == std::string::npos);
+  }
+  for (auto kind : {"plugin", "script", "other"})
+    assert(!is_ok(s.tools().dispatch({"g","kernel_generate",{{"kind",kind},{"name","reportfmt"},{"spec","x"}}}).err));
+  assert(!is_ok(s.tools().dispatch({"w","fs_write",{{"path","/tmp/../bin/reportfmt"},{"text",stub}}}).err));
+  for (const std::string& invalid : {
+      "function main(){return 'OK'}",
+      "function main(a){return a[0]}\n// Check: [3,4,5]",
+      "function main(a){return a[0]}\n// Check: {\"argv\":[\"a\"],\"stdin\":\"\",\"stdout\":\"a\"}\n// Check: {\"argv\":[\"a\"],\"stdin\":\"\",\"stdout\":\"a\"}",
+      "function main(a){return 'OK'}\n// Check: {\"argv\":[\"a\"],\"stdin\":\"\",\"stdout\":\"OK\"}\n// Check: {\"argv\":[\"b\"],\"stdin\":\"\",\"stdout\":\"no\"}",
+      "function main(a){return 'Usage: '+a}\n// Check: {\"argv\":[\"a\"],\"stdin\":\"\",\"stdout\":\"Usage: a\"}\n// Check: {\"argv\":[\"b\"],\"stdin\":\"\",\"stdout\":\"Usage: b\"}",
+      "function main(a){return a[0] || 'Coming soon'}\n// Check: {\"argv\":[\"a\"],\"stdin\":\"\",\"stdout\":\"a\"}\n// Check: {\"argv\":[\"b\"],\"stdin\":\"\",\"stdout\":\"b\"}"}) {
+    s.model->source = invalid;
+    assert(s.run("generate reportfmt x").code && !s.fs.exists("/bin/reportfmt"));
+  }
+  assert(s.fs.epoch() == epoch && s.index.entries().size() == staged);
+  assert(sqlite3_total_changes64(s.store.db().handle()) == writes);
+
+  const auto cache = "/var/cache/" + sha256_hex("utility\nreportfmt\n\n" + sha256_hex(s.uni.raw));
+  const auto envelope = json{{"files",{{"main.js",stub}}}}.dump();
+  assert(is_ok(s.fs.write(cache, ByteVec(envelope.begin(),envelope.end()), Create::Never, true).err));
+  assert(is_ok(s.store.flush(s.fs)));
+  auto calls = s.model->calls;
+  assert(s.run("reportfmt export").code && !s.fs.exists("/bin/reportfmt") && s.model->calls == calls);
+  assert(s.fs.read_text(cache).value == envelope);
+  assert(is_ok(s.fs.write("/home/user/.saved-utilities/reportfmt.js",
+                          ByteVec(stub.begin(),stub.end()), Create::Never, true).err));
+  assert(is_ok(s.store.flush(s.fs)));
+  auto archived = s.run("reportfmt");
+  assert(archived.code && archived.output.front().find("generate reportfmt") != std::string::npos);
+  assert(s.model->calls == calls && !s.fs.exists("/bin/reportfmt"));
+
+  std::vector<std::string> updates;
+  s.tools().set_progress([&](const auto& line) { updates.push_back(line); });
+  s.model->source = R"(// Check: {"argv":["alpha"],"stdin":"","stdout":"ALPHA"}
+// Check: {"argv":[],"stdin":"café","stdout":"CAFÉ"}
+// Usage: raised [TEXT]
+// Convert to uppercase.
+function main(argv, cwd, stdin) {
+  return (argv[0] || stdin).toUpperCase();
+})";
+  auto script = s.tools().dispatch({"g","kernel_generate",{{"kind","script"},{"name","raised"},{"spec","upper"}}});
+  assert(is_ok(script.err) && script.value["hash"] == sha256_hex("script\nraised\nupper\n" + sha256_hex(s.uni.raw)));
+  assert(updates.size() > 7 && updates.back().ends_with("line 7  }"));
+  const auto count = updates.size();
+  s.expect("man raised","Usage: raised [TEXT]\nConvert to uppercase.");
+  s.expect("printf hello | raised","HELLO");
+  assert(updates.size() == count);
+  s.expect("generate reportfmt 'Convert to uppercase'", "Ready at /bin/reportfmt. Use man reportfmt for usage.");
+  s.expect("reportfmt work", "WORK");
+  assert(s.fs.read_text("/home/user/.saved-utilities/reportfmt.js").value == stub);
+  assert(updates.size() > count);
+  s.tools().set_progress({});
+
+  auto app = [&]() { return s.tools().dispatch({"a","kernel_generate",{{"kind","app"},{"name","empty"},{"spec","test"}}}); };
+  s.model->source = R"({"files":{"manifest.json":"{}","ui.json":"{}","../../bin/unverified":"x"}})";
+  assert(!is_ok(app().err) && !s.fs.exists("/apps/empty") && !s.fs.exists("/bin/unverified"));
+  const auto manifest = R"({"name":"empty","entry":"ui.json","type":"json-ui","version":1})";
+  const auto ui = R"({"widgets":[{"type":"label","id":"tip","text":"Enter a title"},{"type":"input","id":"title"}]})";
+  s.model->source = json{{"files",{{"manifest.json",manifest},{"ui.json",ui}}}}.dump();
+  assert(is_ok(app().err) && s.fs.read_text("/apps/empty/ui.json").value == ui);
+}
+
+void preview_checks() {
+  std::vector<std::string> updates;
+  generation::Preview preview("tool", [&](const auto& line) {
+    assert(line.find_first_of("\r\n\t\x1b") == line.npos);
+    updates.push_back(line);
+  });
+  preview.feed(R"({"files":{"icon.png":"secret","main.js":"function ma)");
+  assert(updates.size() == 1 && updates[0] == "Writing tool · line 1  function ma");
+  preview.feed(R"(in(){\r\n  return \"caf\u00)");
+  preview.feed(R"(e9 \ud83c)");
+  preview.feed(R"(\udf0e\";\n}"}})");
+  assert(updates[updates.size()-2].ends_with("line 2    return \"café 🌎\";"));
+  assert(updates.back().ends_with("line 3  }"));
+  generation::Preview direct("direct", [&](const auto& line) { updates.push_back(line); });
+  direct.feed(std::string(500,'x') + "é\x1b\n");
+  assert(updates.back().size()<370 && updates.back().ends_with("é"));
+}
+
+void utility_help(System& s) {
+  // A nonzero exit is a failed first run, even if the JavaScript executed.
+  const auto before = s.fs.epoch();
+  const auto staged = s.index.entries().size();
+  const auto writes = sqlite3_total_changes64(s.store.db().handle());
+  s.model->source = R"(function main() { return {stderr:"Missing argument.",code:2}; })";
+  auto failed = s.run("greet");
+  assert(failed.code == 2 && failed.output.front() == "Missing argument.");
+  assert(!s.fs.exists("/bin/greet") && s.fs.epoch() == before);
+  assert(s.index.entries().size() == staged && sqlite3_total_changes64(s.store.db().handle()) == writes);
+  assert(s.run("man greet").code && !s.fs.exists("/bin/greet") && s.model->calls == 1);
+
+  s.model->source = R"(// Usage: greet [NAME]
+// Greet a person.
+// Example: greet Casey
+function main(argv) {
+  if (argv[0]?.startsWith("-")) return {stderr:"Unknown option",code:1};
+  return "Hello, " + (argv[0] || "world") + "!";
+}
+// Check: {"argv":[],"stdin":"","stdout":"Hello, world!"}
+// Check: {"argv":["Ada"],"stdin":"","stdout":"Hello, Ada!"})";
+  s.expect("greet", "Hello, world!");
+  s.expect("greet Casey", "Hello, Casey!");
+  s.model->source.clear();
+  const auto calls = s.model->calls;
+  assert(calls == 2);
+  const std::string manual = "Usage: greet [NAME]\nGreet a person.\nExample: greet Casey";
+  for (auto line : {"man greet", "help greet", "greet --help", "run greet -h", "/bin/greet -h",
+                    "man /bin/greet", "how do i use command greet", "How do I use greet?"})
+    s.expect(line, manual);
+  auto answer = s.run("ask how do i use command greet");
+  assert(!answer.code && answer.assistant == manual);
+  assert(s.kernel->session().history.back().content == manual && !s.fs.exists("/bin/how"));
+  s.expect("man greet | head -n 1", "Usage: greet [NAME]");
+  auto doc = s.tools().dispatch({"m","kernel_exec",{{"path","man"},{"argv",{"greet"}}}});
+  assert(is_ok(doc.err) && doc.value["stdout"] == manual + "\n");
+  assert(s.run("greet --bad").code && s.fs.exists("/bin/greet"));
+  assert(!s.run("echo 'function main(){throw Error(42)}' > /bin/greet").code);
+  auto edited = s.run("man greet");
+  assert(!edited.code && edited.output[0].find("cat /bin/greet") != std::string::npos);
+  assert(s.run("greet --help").output == edited.output);
+  assert(s.run("man ../etc/hostname").code);
+  assert(s.run("man vi").output.front().find("Host") != std::string::npos);
+  for (auto name : {"vi", "wall", "codex", "opencode", "zork"})
+    assert(s.run(name).code && !s.fs.exists(std::string("/bin/") + name));
+  assert(!s.run("man git").code && !s.run("git status").code);
+  assert(s.run("git --help").output == s.run("man git").output);
+  assert(s.run("ask -h").output == s.run("man ask").output);
+  assert(s.model->calls == calls);
+  assert(s.run("generate ls something").code && s.run("generate demo").code);
+  s.model->source = "NEEDS_SPEC\n";
+  assert(s.run("undecided").code && !s.fs.exists("/bin/undecided"));
+  s.model->source = R"(// Usage: demo TEXT
+// Echo the first argument.
+function main(a){return a[0]}
+// Check: {"argv":["one"],"stdin":"","stdout":"one"}
+// Check: {"argv":["two"],"stdin":"","stdout":"two"})";
+  assert(!s.run("generate demo 'Echo the first argument.'").code);
+  assert(s.model->prompt["spec"] == "Echo the first argument." && !s.model->prompt.contains("example_argv"));
+  s.expect("demo Hi", "Hi");
+  s.expect("man demo", "Usage: demo TEXT\nEcho the first argument.");
+  assert(s.run("generate demo 'Change my code.'").code && s.model->calls == calls + 2);
+}
 }  // namespace
 
 int main() {
+  assert(setenv("BLUEBOOKOS_HOME", "/dev/null", 1) == 0);
+  preview_checks();
+  {
+    System s(":memory:");
+    generation_checks(s);
+  }
+  {
+    System s(":memory:");
+    utility_help(s);
+  }
   char db[] = "/tmp/bluebookos-apps-XXXXXX";
   int fd = mkstemp(db);
   assert(fd >= 0);
@@ -171,7 +353,9 @@ int main() {
       if (globalThis.ran) throw Error("realm reused");
       globalThis.ran = true;
       return [cwd, ...argv].join("|");
-    })"}}}}.dump();
+    }
+// Check: {"argv":["one"],"stdin":"","stdout":"/home/user|one"}
+// Check: {"argv":["two"],"stdin":"","stdout":"/home/user|two"})"}}}}.dump();
     s.expect("joinargs 'two words' \"\" é","/home/user|two words||é");
     assert(s.model->prompt["program"] == "joinargs" && s.model->prompt["example_argv"].size() == 3);
     assert(s.fs.exists("/bin/joinargs") && s.index.entries().size() == 1);
@@ -215,9 +399,12 @@ int main() {
       assert(s.run("badprogram").code != 0 && !s.fs.exists("/bin/badprogram"));
     }
     s.model->source = R"(function main(argv) {
+      if (argv.length === 2) return argv.join(" ");
       console.log(typeof window,typeof require,typeof process,typeof fetch);
       return {stdout:argv[0],stderr:"note",code:3};
-    })";
+    }
+// Check: {"argv":["a","b"],"stdin":"","stdout":"a b"}
+// Check: {"argv":["c","d"],"stdin":"","stdout":"c d"})";
     auto gen = s.tools().dispatch({"g","kernel_generate",{{"kind","utility"},{"name","testutil"},{"spec","test"}}});
     assert(is_ok(gen.err) && gen.value["path"] == "/bin/testutil");
     int calls = s.model->calls;
@@ -239,14 +426,18 @@ int main() {
     auto edited = s.tools().dispatch({"g","kernel_generate",{{"kind","utility"},{"name","testutil"},{"spec","test"}}});
     assert(edited.err == Err::Conflict && s.model->calls == calls);
     s.expect("testutil", "42");
-    s.model->source = "function main(argv, cwd, stdin){return stdin.toUpperCase()+argv[0]}";
+    s.model->source = R"(function main(argv, cwd, stdin){return stdin.toUpperCase()+argv[0]}
+// Check: {"argv":["."],"stdin":"a","stdout":"A."}
+// Check: {"argv":["!"],"stdin":"b","stdout":"B!"})";
     s.expect("printf private | capitalize done | cat", "PRIVATEdone");
     assert(s.model->prompt.dump().find("private") == std::string::npos);
     s.expect("printf hello | capitalize again", "HELLOagain");
     assert(s.model->calls == calls+1);
     s.model->source = R"(function main(argv) {
       return argv.join(' ').toLowerCase().replace(/\s+/g, '-');
-    })";
+    }
+// Check: {"argv":["Some text"],"stdin":"","stdout":"some-text"}
+// Check: {"argv":["A","B"],"stdin":"","stdout":"a-b"})";
     s.expect("slugify 'My first document'", "my-first-document");
     s.expect("slugify One more heading", "one-more-heading");
     assert(s.model->calls == calls+2);

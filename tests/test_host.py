@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,9 @@ def host_daemon(binary, *, terminal="/bin/cat", lan_terminal=None):
         address.bind(("127.0.0.1", 0))
         port = address.getsockname()[1]
         address.close()
-        args = [binary, "--port", str(port), "--terminal", terminal]
+        args = [binary, "--port", str(port)]
+        if terminal:
+            args.extend(["--terminal", terminal])
         if lan_terminal:
             args.extend(["--lan-terminal", lan_terminal])
         daemon = subprocess.Popen(args, cwd=ROOT, env=dict(os.environ, BLUEBOOKOS_HOME=home,
@@ -74,12 +77,17 @@ def test_host(binary):
     cmd = dict(type="open", cols=80, rows=24)
     with host_daemon(binary) as post:
         # No visitor executable means no LAN terminal, even if a local one works.
-        post(403, lan=True, **cmd)
+        assert "--lan-terminal" in post(403, lan=True, **cmd)["error"]
         assert not post(200, type="visitors")["visitors"]
         local = post(200, **cmd)["token"]
         post(204, type="close", token=local)
 
     with tempfile.TemporaryDirectory() as temp:
+        # A directory can pass X_OK. Refuse it before issuing a session token.
+        with host_daemon(binary, lan_terminal=temp) as post:
+            assert "--lan-terminal" in post(500, lan=True, **cmd)["error"]
+            assert not post(200, type="visitors")["visitors"]
+
         # Distinct startup banners prove which executable ran without relying
         # on typed input that a PTY's line discipline can echo by itself.
         def marker(name):
@@ -93,6 +101,38 @@ def test_host(binary):
                 token = post(200, lan=lan, **cmd)["token"]
                 assert post(200, lan=lan, type="read", token=token).strip() == banner
                 post(204, lan=lan, type="close", token=token)
+
+        # Simulate a user service with no interactive PATH setup. Check lookup
+        # without invoking any real tools or loading the user's shell config.
+        tools = [Path(temp, ".local/bin/codex"), Path(temp, ".opencode/bin/opencode")]
+        for tool in tools:
+            tool.parent.mkdir(parents=True)
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o700)
+        probe = Path(temp, "path-probe")
+        probe.write_text('#!/bin/sh\necho "$#|$PATH"\nexec /bin/cat\n')
+        probe.chmod(0o700)
+        with patch.dict(os.environ, HOME=temp, SHELL="/bin/sh", ENV="", PATH=temp):
+            with host_daemon(binary, terminal=None, lan_terminal=probe) as post:
+                token = post(200, **cmd)["token"]
+                post(204, type="input", token=token, data="command -v codex\ncommand -v opencode\n")
+                output = b""
+                for _ in range(8):
+                    output += post((200, 204), type="read", token=token)
+                    if all(os.fsencode(tool) in output for tool in tools):
+                        break
+                else:
+                    raise AssertionError(output)
+                post(204, type="close", token=token)
+                token = post(200, lan=True, **cmd)["token"]
+                assert post(200, lan=True, type="read", token=token).strip() == b"0|/usr/bin:/bin"
+                post(204, lan=True, type="close", token=token)
+
+            # Explicit executables receive their own argv and inherited PATH.
+            with host_daemon(binary, terminal=probe) as post:
+                token = post(200, **cmd)["token"]
+                assert post(200, type="read", token=token).strip() == os.fsencode("0|" + temp)
+                post(204, type="close", token=token)
 
     with host_daemon(binary, lan_terminal="/bin/cat") as post:
         post(403, owner=False, **cmd)

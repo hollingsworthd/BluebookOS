@@ -6,6 +6,27 @@ set -eu
 umask 077
 ulimit -c 0
 ulimit -n 256
+
+# The daemon intentionally passes no owner HOME or PATH to the gateway. Mount
+# individual staged files only, never the owner's bin directory or CLI state.
+tools=$(dirname "$0")/../build/guest-tools
+set --
+for name in git codex opencode; do
+    file=$tools/$name
+    if [ -f "$file" ] && [ ! -L "$file" ] && [ -x "$file" ]; then
+        set -- "$@" --ro-bind "$file" "/opt/bluebookos/bin/$name"
+    fi
+done
+templates=/usr/share/git-core/templates
+set -- "$@" --dir "$templates"
+for item in description info/exclude; do
+    file=$tools/git-${item##*/}
+    if [ ! -f "$file" ]; then file=$templates/$item; fi
+    if [ -f "$file" ] && [ ! -L "$file" ]; then
+        set -- "$@" --ro-bind "$file" "$templates/$item"
+    fi
+done
+
 exec /usr/bin/systemd-run --user --scope --quiet \
     --property=TasksMax=48 --property=CPUQuota=100% \
     --property=MemoryMax=384M --property=MemorySwapMax=0 \
@@ -13,12 +34,14 @@ exec /usr/bin/systemd-run --user --scope --quiet \
     --unshare-user --disable-userns --unshare-pid --unshare-cgroup \
     --unshare-net --unshare-ipc --unshare-uts --hostname BluebookOS \
     --die-with-parent --cap-drop ALL --clearenv \
-    --setenv PATH /usr/bin:/bin --setenv HOME /home/guest \
+    --setenv PATH /opt/bluebookos/bin:/usr/bin:/bin --setenv HOME /home/guest \
+    --setenv GIT_TEMPLATE_DIR "$templates" \
     --setenv USER guest --setenv LOGNAME guest --setenv SHELL /bin/bash \
     --setenv TERM xterm-256color --setenv COLORTERM truecolor --setenv LANG C.UTF-8 \
     --ro-bind /usr/bin /usr/bin --ro-bind /usr/lib /usr/lib \
     --ro-bind-try /usr/lib64 /usr/lib64 --ro-bind /usr/share/terminfo /usr/share/terminfo \
     --ro-bind-try /usr/share/vim /usr/share/vim --ro-bind-try /usr/share/nano /usr/share/nano \
+    "$@" \
     --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
     --proc /proc --remount-ro /proc --dev /dev \
     --size 1048576 --tmpfs /etc --ro-bind-try /etc/alternatives /etc/alternatives \
@@ -28,6 +51,17 @@ exec /usr/bin/systemd-run --user --scope --quiet \
         printf "guest:x:%s:%s:Guest:/home/guest:/bin/bash\\n" "$(id -u)" "$(id -g)" >/etc/passwd
         printf "guest:x:%s:\\nnogroup:x:65534:\\n" "$(id -g)" >/etc/group
         export PS1="guest@BluebookOS:\\w$ "
-        printf "BluebookOS  •  Isolated Linux terminal. Files last until disconnect.\\n"
+        printf "BluebookOS  •  Isolated Linux guest. Files last until disconnect.\\n"
+        printf "No owner credentials or network access.\\n"
+        missing=""
+        for name in git codex opencode; do
+            command -v "$name" >/dev/null || missing="${missing:+$missing, }$name"
+        done
+        if [ -n "$missing" ]; then
+            printf "Missing guest tools (%s). Server owners can run deploy/stage-guest-tools --help\\n" "$missing"
+        fi
+        if command -v git >/dev/null && git init -q -b main; then
+            printf "Your temporary home is a new Git repository. Try git status.\\n"
+        fi
         exec /bin/bash --noprofile --norc -i
     '

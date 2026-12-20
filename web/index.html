@@ -64,6 +64,12 @@
   #workspace { position:relative; min-width:0; flex:1; display:flex; flex-direction:column; }
   #stage { position:relative; min-height:0; flex:1; margin:16px 6px 8px 16px; }
   .screen { position:absolute; inset:0; overflow:hidden; }
+  #generation { display:flex; align-items:center; gap:12px; padding:8px 16px; border-top:1px solid var(--edge);
+    background:#19161f; color:#ff9acd; font-size:12px; }
+  #preview-label { display:flex; flex:none; max-width:55%; white-space:pre; }
+  #preview-name { overflow:hidden; text-overflow:ellipsis; }
+  #preview-line { flex:none; }
+  #preview { flex:1; min-width:0; white-space:pre; overflow:hidden; color:var(--fg); font:var(--size) var(--mono); }
   #command,#keys { border-top:1px solid var(--edge); background:#17161f; padding:10px 16px; }
   #command { font:var(--size) var(--mono); }
   #prompt { color:var(--pink); flex:none; max-width:48%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -131,7 +137,7 @@
 <nav aria-label="Terminal actions">
   <div class="group">
     <button id="toggle-files" data-icon="folder" title="Toggle virtual files"><span class="label">Files</span></button>
-    <button id="host" data-icon="shield" title="Toggle host access" aria-pressed="false">Host <span id="switch"></span></button>
+    <button id="host" data-icon="shield" title="Toggle host access" aria-pressed="false"><span id="host-label">Host</span><span id="switch"></span></button>
     <button id="lan" data-icon="lan" title="View connected LAN visitors" hidden>LAN <span id="visitor-count"></span></button>
   </div>
   <div class="group">
@@ -166,6 +172,10 @@
       <button data-icon="down" title="Next match"></button>
       <button data-icon="close" id="dismiss" type="button" title="Close search"></button>
     </form>
+    <div id="generation" hidden>
+      <span id="preview-label"><span id="preview-name"></span><span id="preview-line"></span></span>
+      <code id="preview"></code>
+    </div>
     <form id="command">
       <span id="prompt">BluebookOS:$</span>
       <input id="cmd" autofocus autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type a command" aria-label="BluebookOS command">
@@ -185,10 +195,10 @@
 </footer>
 <dialog id="owner" aria-labelledby="owner-title" aria-describedby="owner-instructions">
   <h2 id="owner-title">Verify host access</h2>
-  <p id="owner-instructions">Choose the private file created by BluebookOS on this computer.
+  <p id="owner-instructions">Choose the private file created by BluebookOS on the server.
     <code id="owner-path"></code>
-    If you use a custom BluebookOS home, look there instead.</p>
-  <p>Keep this file private. Anyone with a copy can run commands on this computer.</p>
+    If you use a custom BluebookOS home, look there instead. With an SSH tunnel, use a private copy from the server.</p>
+  <p>Keep this file private. Anyone with a copy and access to the local port can run commands on the server.</p>
   <p id="owner-error" role="alert"></p>
   <input id="owner-file" type="file" accept=".html,text/html" hidden>
   <form method="dialog">
@@ -197,10 +207,10 @@
   </form>
 </dialog>
 <dialog id="confirm">
-  <h2>Enable host access in this tab?</h2>
-  <p>Commands will run on this computer with the daemon user’s permissions. They can change real files. Only continue if you trust this machine.</p>
+  <h2>Open an owner terminal in this tab?</h2>
+  <p>Commands use the server account’s installed tools and permissions. They can change real files. Only continue if you trust this machine.</p>
   <p>Switch Host off or press <kbd>Ctrl Shift D</kbd> to end the session.</p>
-  <form method="dialog"><button value="cancel" autofocus>Cancel</button><button id="enable" value="enable">Start host session</button></form>
+  <form method="dialog"><button value="cancel" autofocus>Cancel</button><button id="enable" value="enable">Start owner session</button></form>
 </dialog>
 <dialog id="access">
   <h2>Connected LAN visitors</h2>
@@ -209,11 +219,13 @@
 </dialog>
 <dialog id="guide">
   <h2>Terminal shortcuts</h2>
-  <p>Type <code>help</code> for builtins. A new program name generates a cached JavaScript plugin. Try <code>reverse "BluebookOS"</code> twice with different text. Use <code>ask</code> for chat.</p>
+  <p>Use <code>help</code> for commands, <code>man NAME</code> for virtual usage or <code>man --linux NAME</code> for Linux documentation. Use <code>ask TEXT</code> for chat.</p>
+  <p>A new name can generate a text utility. To specify the behavior, try <code>generate reverse "Reverse each input line"</code>. For a puzzle game, type <code>tidelock</code>.</p>
   <p>Tabs keep separate scrollback and command history. BluebookOS tabs share the same virtual files, directory and chat.</p>
   <p><kbd>↑ ↓</kbd> Browse command history<br><kbd>Ctrl Shift C / V</kbd> Copy or paste<br><kbd>Ctrl Shift F</kbd> Find text<br><kbd>Ctrl Shift D</kbd> End host access</p>
   <p><a href="/licenses.txt" target="_blank" rel="noopener">Licenses and acknowledgments</a></p>
-  <p>Over HTTPS on the LAN, Host forwards your input to an isolated session on this server and streams the output back live.</p>
+  <p>On the LAN, <strong>Host</strong> opens a temporary Linux guest shell. It has no external network or owner credentials. Run <code>command -v git codex opencode</code> to see which tools are installed for guests. Disconnecting deletes guest files.</p>
+  <p>For the server account’s installed tools, use <strong>Host (Owner)</strong> on localhost, directly or through an SSH tunnel. You’ll need the current private owner file.</p>
   <form method="dialog"><button autofocus>Close</button></form>
 </dialog>
 </body>

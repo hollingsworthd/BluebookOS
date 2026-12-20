@@ -60,10 +60,24 @@ def test_lan_process(binary):
         check(first, f"[[ $HOME != {owner} && ! -e {owner} && ! -e {runtime} ]]")
         check(first, '[[ -z $BLUEBOOKOS_TEST_CANARY$BLUEBOOKOS_HOME$BLUEBOOKOS_ROOT'
                      '$XDG_RUNTIME_DIR$DBUS_SESSION_BUS_ADDRESS ]]')
+        staged = ROOT / "build/guest-tools"
+        for name in ("git", "codex", "opencode"):
+            path = staged / name
+            if path.is_file() and not path.is_symlink() and os.access(path, os.X_OK):
+                mount = f"/opt/bluebookos/bin/{name}"
+                check(first, f"[[ $(command -v {name}) == {mount} && ! -w {mount} ]]")
+        git = os.access("/usr/bin/git", os.X_OK) or os.access(staged / "git", os.X_OK)
+        if git:
+            check(first, "git status && echo hello > greeting && git add greeting && "
+                         "git -c user.name=guest -c user.email=guest@localhost commit -qm hello && "
+                         "git status --short && [[ $(git show HEAD:greeting) == hello ]]")
         check(first, f"printf first > {marker}")
 
         second = open_guest()
         assert first != second
+        check(second, "[[ ! -e greeting ]]")
+        if git:
+            check(second, "git status && ! git rev-parse --verify HEAD")
         check(second, f"[[ ! -e {marker} ]] && printf second > {marker}")
         check(first, f"[[ $(< {marker}) == first ]]")
         close(second)

@@ -10,7 +10,9 @@
 #include "vcs/index.hpp"
 #include "vcs/ops.hpp"
 
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 #include <unordered_map>
 
@@ -26,6 +28,8 @@ public:
   // inspector: one-line events from the last tool round
   const std::vector<std::string>& events() const { return events_; }
   void clear_events();
+  using Progress = std::function<void(const std::string&)>;
+  void set_progress(Progress progress) { progress_ = std::move(progress); }
 
   std::string cwd() const { return cwd_; }
   void set_cwd(const std::string& c) { cwd_ = c; }
@@ -55,7 +59,8 @@ private:
   Result<json> do_cache_put(const json& a);
 
   Result<json> plugin(const std::string& name, const std::string& spec,
-                      const std::vector<std::string>* argv, const std::string& input = {});
+                      const std::vector<std::string>* argv, const std::string& input = {},
+                      bool script = false);
 
   VFS& vfs_;
   Cache cache_;
@@ -65,6 +70,7 @@ private:
   const Uni& uni_;
   std::string cwd_;
   std::vector<std::string> events_;
+  Progress progress_;
 
   void event(const std::string& line);
   std::unordered_map<std::string, ByteVec> bytecode_;
