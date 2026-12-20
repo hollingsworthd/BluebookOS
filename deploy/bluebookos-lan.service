@@ -1,0 +1,19 @@
+[Unit]
+Description=BluebookOS private LAN HTTPS
+Wants=bluebookosd.service
+After=bluebookosd.service
+
+[Service]
+WorkingDirectory=%h/Projects/BluebookOS
+RuntimeDirectory=bluebookos-lan
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B deploy/bluebookos-lan.py
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

@@ -1,4 +1,4 @@
-# BlueBook.os Specification
+# BluebookOS Specification
 
 **Thee GPT Microkernel.** Native C++ desktop and the same program compiled to a raw WASM web app. Apache-2.0. © 2026 Machine Publishers, LLC.
 
@@ -8,11 +8,11 @@ This document is the implementation contract. It is medium-detail: types, file l
 
 ## 1. Purpose
 
-BlueBook.os is an operating system whose kernel and filesystem are an LLM plus JSON plus C++.
+BluebookOS is an operating system whose kernel and filesystem are an LLM plus JSON plus C++.
 
 The user talks to the kernel. The kernel reads and writes a virtual filesystem, versions that filesystem, generates apps, icons, wallpaper, utilities, and scripts, and caches those artifacts so a later boot does not regenerate them.
 
-`assets/bluebook.uni` is the system prompt. It is loaded at boot and sent as the `system` message on every kernel completion. The default present entity in that prompt is Aria. The ordinary chat-assistant persona is never used.
+`assets/bluebookos.uni` is the system prompt. It is loaded at boot and sent as the `system` message on every kernel completion. The default present entity in that prompt is Aria. The ordinary chat-assistant persona is never used.
 
 ## 2. Non-goals
 
@@ -23,9 +23,9 @@ Do not implement storytelling machinery:
 - no supervisor/extractor background agents
 - no “story so far” recap pipeline
 
-Dialog formatting required by `bluebook.uni` still applies to kernel replies (one speaker, labeled, no narration, no quotation wrapping). That is the shell voice, not a story engine.
+Dialog formatting required by `bluebookos.uni` still applies to kernel replies (one speaker, labeled, no narration, no quotation wrapping). That is the shell voice, not a story engine.
 
-Do not ship a browser JavaScript OS as the product. The product is C++. Native binary and `bluebook.wasm` share one source tree.
+Do not ship a browser JavaScript OS as the product. The product is C++. Native binary and `bluebookos.wasm` share one source tree.
 
 Do not require `sudo`. Toolchain and libraries live under `$HOME/.local` or are vendored / fetched by CMake.
 
@@ -33,12 +33,12 @@ Do not require `sudo`. Toolchain and libraries live under `$HOME/.local` or are 
 
 | Target | Output | UI | Persistence | LLM transport |
 | --- | --- | --- | --- | --- |
-| Native | `bluebook` | Dear ImGui via Sokol | SQLite file under `$BLUEBOOK_HOME` | cpp-httplib → OpenAI-compatible HTTP |
-| WASM | `bluebook.js` + `bluebook.wasm` + `index.html` | Same ImGui source | SQLite on IDBFS (`/bluebook`) | `emscripten_fetch` / `EM_JS` `fetch` |
+| Native | `bluebookos` | Dear ImGui via Sokol | SQLite file under `$BLUEBOOKOS_HOME` | cpp-httplib → OpenAI-compatible HTTP |
+| WASM | `bluebookos.js` + `bluebookos.wasm` + `wasm.js` + `index.html` | Same ImGui source | SQLite on IDBFS (`/bluebookos`) | `emscripten_fetch` / `EM_JS` `fetch` |
 
 One CMake project, two toolchains. Shared code is everything except the platform glue in `src/platform/`.
 
-On Linux without X11/GL headers, build `bluebookd`. It serves the web shell from `web/` on `127.0.0.1:9601`. This shell uses the daemon’s C++ kernel over HTTP.
+On Linux without X11/GL headers, build `bluebookosd`. It serves the configured web shell and its bundled xterm.js assets from `build/native/web/` on `127.0.0.1:9601`. This shell uses the daemon’s C++ kernel over HTTP.
 
 ## 4. UI framework
 
@@ -48,14 +48,14 @@ Reasons: one immediate-mode frame, one `frame()` callback, first-class Emscripte
 
 Window policy: ImGui docking desktop. One OS shell, several dockable panels, wallpaper in the background draw list.
 
-Look: dark terminal-adjacent chrome, hot-pink accent (`#ff2d95`) taken from Aria’s preferred color in `bluebook.uni`. Default wallpaper is `assets/Wallpaper1.png`; `Wallpaper2.png` is selectable.
+Look: dark terminal-adjacent chrome, hot-pink accent (`#ff2d95`) taken from Aria’s preferred color in `bluebookos.uni`. Default wallpaper is `assets/Wallpaper1.png`; `Wallpaper2.png` is selectable.
 
 Font: embed a monospace TTF (IBM Plex Mono or similar, SIL OFL) for the terminal; ImGui default for the rest. Load wallpaper through `stb_image`.
 
 ## 5. Source layout
 
 ```
-bluebook.os/
+BluebookOS/
   AGENTS.md
   SPEC.md
   README.md
@@ -66,14 +66,14 @@ bluebook.os/
     FetchImGui.cmake
     Wasm.cmake
   assets/
-    bluebook.uni           # system prompt, JSON
+    bluebookos.uni         # system prompt, JSON
     Wallpaper1.png
     Wallpaper2.png
     icon.png               # generated or placeholder
   third_party/             # fetched or gitignored downloads
   src/
     main.cpp               # sokol_app entry (native + wasm)
-    daemon_main.cpp        # optional bluebookd
+    daemon_main.cpp        # optional bluebookosd
     core/
       types.hpp            # ids, errors, ByteVec
       hash.cpp/.hpp        # SHA-256, hex
@@ -100,10 +100,10 @@ bluebook.os/
       native_http.cpp      # httplib
       wasm_http.cpp        # fetch
     prompt/
-      uni.cpp/.hpp         # load + validate bluebook.uni
+      uni.cpp/.hpp         # load + validate bluebookos.uni
       assemble.cpp/.hpp    # system + kernel addendum + history
     store/
-      db.cpp/.hpp          # sqlite open, migrations
+      db.cpp/.hpp          # SQLite open and schema initialization
       schema.sql
     ui/
       shell.cpp/.hpp       # docking layout, wallpaper
@@ -113,7 +113,7 @@ bluebook.os/
       chat.cpp/.hpp        # Aria / kernel dialog
       theme.cpp/.hpp
     platform/
-      home.cpp/.hpp        # $BLUEBOOK_HOME vs IDBFS
+      home.cpp/.hpp        # $BLUEBOOKOS_HOME vs IDBFS
       embed.cpp/.hpp       # embedded assets
       serve.cpp/.hpp       # static file + REST for daemon
     util/
@@ -127,7 +127,7 @@ bluebook.os/
     test_tools.cpp
   web/
     index.html             # emscripten shell (generated or checked in)
-    serve.sh               # python3 -m http.server
+    serve.sh               # serve the compiled WASM desktop via bluebookosd
 ```
 
 C++20. No exceptions across the kernel/tool boundary; `Result<T>` / error codes. ImGui and Sokol may use their own style.
@@ -199,8 +199,8 @@ Created when the store has no nodes:
   bin/                 # empty; generated utilities land here
   apps/                # generated apps (JSON manifest + source + wasm/html later)
   etc/
-    bluebook.toml      # copy of runtime config
-    hostname           # "bluebook"
+    bluebookos.toml    # copy of runtime config
+    hostname           # "bluebookos"
   home/
     user/              # cwd at boot
   proc/
@@ -208,7 +208,7 @@ Created when the store has no nodes:
     mounts
   sys/
     prompt/
-      bluebook.uni     # exact bytes of the shipped prompt
+      bluebookos.uni   # exact bytes of the shipped prompt
   usr/
     share/
       wallpapers/
@@ -251,9 +251,9 @@ CREATE INDEX nodes_parent ON nodes(parent);
 
 `meta` keys: `schema`, `vfs_epoch`, `hostname`, `boot_count`.
 
-Native file: `$BLUEBOOK_HOME/store.sqlite` (WAL). WASM: `/bluebook/store.sqlite` on IDBFS; `FS.syncfs` after commits and every 5s of dirty state.
+Native file: `$BLUEBOOKOS_HOME/store.sqlite` (WAL). WASM uses `/bluebookos/store.sqlite` on IDBFS and synchronizes after boot and commands that change SQLite or the saved session.
 
-Load: read all nodes into RAM at boot. The working set is the OS; it is expected to stay small (tens of MB). Flush a node on write. Periodic full checkpoint is not required beyond WAL.
+Load: read all nodes into RAM at boot. The working set is the OS; it is expected to stay small (tens of MB). Index each directory by name and checkpoint changed and removed nodes in one transaction. Replacing a working tree checkpoints the snapshot. Check the stored epoch before writing and report conflicts to avoid overwriting newer changes. The [schema](src/store/schema.sql) also includes private compiled bytecode, indexed by source hash and engine ABI.
 
 ## 8. VCS
 
@@ -363,13 +363,13 @@ struct Session {
 };
 ```
 
-Persist session as `$BLUEBOOK_HOME/session.json` (native) / `/bluebook/session.json` (WASM). Use the context budget in §13 to select the most recent complete turns for each request, including tool calls and their results. Leave persisted history intact when reducing a request. Never drop the system prompt or send it alone in response to a user turn.
+Persist session as `$BLUEBOOKOS_HOME/session.json` (native) / `/bluebookos/session.json` (WASM). Use the context budget in §13 to select the most recent complete turns for each request, including tool calls and their results. Leave persisted history intact when reducing a request. Never drop the system prompt or send it alone in response to a user turn.
 
 ### 9.2 Kernel addendum
 
-Appended to `bluebook.uni` as a second system piece (same `system` role, concatenated with a blank line). The addendum is the only place the model is told about syscalls. It must not contradict the sealed-universe rules in `bluebook.uni`. Wording:
+Appended to `bluebookos.uni` as a second system piece (same `system` role, concatenated with a blank line). The addendum is the only place the model is told about syscalls. It must not contradict the sealed-universe rules in `bluebookos.uni`. Wording:
 
-- You operate BlueBook.os.
+- You operate BluebookOS.
 - Use tools to read and write the filesystem and the version store.
 - Generated programs, icons, wallpaper, and scripts go under `/apps`, `/bin`, `/usr/share`, and `/var/cache`.
 - Reuse a cached artifact when `/var/cache/<sha256>` or a matching `/apps/<name>/manifest.json` exists.
@@ -445,16 +445,11 @@ OpenAI `tools` array, `type: function`, `strict` where the local server honors i
 | `cache_get` | `key` | `{ "hit", "path" }` |
 | `cache_put` | `key`, `path` | `{ "hash" }` |
 
-`kind` for `kernel_generate`: `app` | `icon` | `wallpaper` | `utility` | `script`.
+`kind` for `kernel_generate`: `app` | `icon` | `wallpaper` | `utility` | `plugin` | `script`.
 
-`kernel_exec` in v1:
+The terminal and `kernel_exec` share `Tools::run_program`. Resolve an applet before looking up an installed plugin. A reserved host command reports that it requires Host. An unknown valid program name generates and installs a JavaScript utility as described in §11. The tool accepts a bare name or `/bin/NAME` with string arguments. Only a user action in the terminal UI can request a host session.
 
-- if `path` ends in `.sh` or has a `text/x-bluebook-script` body that is a JSON action list, run the interpreter in `src/kernel/script.cpp` (see §11)
-- if `path` is under `/apps/<name>/` and `manifest.json` says `type=json-ui`, open that app panel
-- no native `fork/exec` of host processes
-- WASM and native share this interpreter
-
-Tool results are JSON text, max 64 KiB. Truncate file reads with `{ "truncated": true, "size": n }`.
+Tool results are JSON text. Bound the transcript to 64 KiB per tool result, report truncation and keep pipeline bytes independent of the transcript.
 
 ## 10. Generation and cache
 
@@ -466,8 +461,9 @@ Tool results are JSON text, max 64 KiB. Truncate file reads with `{ "truncated":
    - `app`: directory `/apps/<name>/` with `manifest.json`, `main.cpp` or `ui.json`, optional `icon.png` (base64 in the model reply, decoded)
    - `icon`: PNG bytes under `/usr/share/icons/<name>.png`
    - `wallpaper`: PNG under `/usr/share/wallpapers/<name>.png`
-   - `utility` / `script`: file under `/bin/<name>`
-4. Write `/var/cache/<hex>` with the raw artifact (tar-like: a JSON envelope `{ files: { relpath: base64 } }`).
+   - `utility` or `plugin` uses the compiled runtime in §11 and the canonical cache kind `utility`
+   - `script` stores an artifact under `/bin/<name>`
+4. Write `/var/cache/<hex>` as a JSON envelope containing text or encoded files.
 5. `vcs_add` the destination (do not auto-commit).
 
 `manifest.json`:
@@ -485,29 +481,21 @@ Tool results are JSON text, max 64 KiB. Truncate file reads with `{ "truncated":
 
 `type` values in v1: `json-ui`, `script`. `json-ui` is a tiny immediate widget tree rendered in an ImGui window (§13.5). This is the “JSON and C rounding out the desktop” path: C++ is the host; JSON describes generated gadgets.
 
-## 11. Script interpreter
+## 11. Compiled programs and JavaScript plugins
 
-`/bin` scripts are JSON, not bash:
+Build the [C++ applet registry](src/kernel/applets.cpp) into the common kernel library linked by the native and Emscripten targets. Applets take an argument vector, a VFS, a working directory and a byte stream. They return stdout, diagnostics and status. Their operation is independent of the model and of software installed on the host. Commands with the same names in the virtual filesystem cannot override them.
 
-```json
-{
-  "sh": 1,
-  "steps": [
-    { "op": "write", "path": "/home/user/hello.txt", "text": "hi" },
-    { "op": "exec", "path": "/bin/echo", "argv": ["hi"] }
-  ]
-}
-```
+For a new utility, supply the raw system prompt, the name, specification and optional first example arguments to a one-shot model call with tools disabled. The expected response contains JavaScript text at `files["main.js"]`. Compile it locally with QuickJS-NG. Validate the entry point and, for an interactive request, perform the first invocation before installation. Stage `/bin/NAME`, save the source envelope and persist the private compiled bytecode atomically. Never deserialize bytecode from user-editable files or from the model.
 
-Allowed `op`: `write`, `mkdir`, `remove`, `rename`, `exec` (only other scripts / json-ui), `commit`, `generate`. No host shell. Recursion depth 4.
+The entry point is synchronous `main(argv, cwd, stdin)`. Exclude the command name from `argv`. Send piped text only to the local runtime. Support `print`, `console.log`, `console.error`, primitive returns and a structured `{stdout, stderr, code}` result. Bound source and combined output to 64 KiB each, UTF-8 input to 1 MiB, heap to 16 MiB and stack to 192 KiB. Check a one-second deadline via the engine interrupt handler. Do not expose host bindings, module loaders or browser APIs.
 
-`echo`, `cat`, `ls`, `pwd`, `cd`, `help` are **builtins in the terminal**, implemented in C++, not scripts. They do not call the LLM. Unknown terminal lines are sent to the kernel as user input.
+Reuse an installed utility by name with fresh arguments. Its content hash identifies bytecode for the current engine ABI. Recompile from source on edit, ABI mismatch or digest failure. Installed source, source cache and persistent bytecode have no time-based expiry. The in-memory working set holds up to 64 compiled programs. A deliberate generation request with a different specification must preserve an existing installation and return a conflict.
 
 ## 12. LLM client
 
 OpenAI-compatible `POST {base}/chat/completions`.
 
-The first-boot VFS snapshot at `/etc/bluebook.toml` contains these defaults.
+The first-boot VFS snapshot at `/etc/bluebookos.toml` contains these defaults.
 
 ```toml
 [llm]
@@ -525,12 +513,12 @@ theme = "dark"
 
 [home]
 # native only; ignored in WASM
-# path = "~/.bluebook"
+# path = "~/.bluebookos"
 ```
 
-The native desktop and daemon use `LLMClient::Config` as the single source of defaults. `BLUEBOOK_HOME` defaults to `~/.bluebook`. Nonempty `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` override the endpoint and model at startup. The `BLUEBOOK_LLM_CONTEXT` environment variable selects a per-sequence context budget of 8192 through 131072 tokens. Invalid values log a warning and use the default of 131072. The daemon also supports `--llm URL` with precedence over `BLUEBOOK_LLM_URL`. Fresh stores receive the resolved URL and model as a virtual config snapshot. Existing snapshots do not configure the process. The `info` builtin reports the active settings.
+The native desktop and daemon use `LLMClient::Config` as the single source of defaults. `BLUEBOOKOS_HOME` defaults to `~/.bluebookos`. Nonempty `BLUEBOOKOS_LLM_URL` and `BLUEBOOKOS_LLM_MODEL` override the endpoint and model at startup. The `BLUEBOOKOS_LLM_CONTEXT` environment variable selects a per-sequence context budget of 8192 through 131072 tokens. Invalid values log a warning and use the default of 131072. The daemon also supports `--llm URL` with precedence over `BLUEBOOKOS_LLM_URL`. Fresh stores receive the resolved URL and model as a virtual config snapshot. Existing snapshots do not configure the process. The `info` builtin reports the active settings.
 
-The deployment uses Huihui Qwen3-Omni 30B A3B Instruct Abliterated via `local-omni.service`. The shared server uses 2× YaRN scaling from a 65,536-token training context. The two slots draw from one 131,072-token cache. Effective recall in the extended range must be tested separately. BlueBook submits text and tools. Keep the provider's chat template defaults and omit thinking overrides. CMake embeds `src/kernel/tools.json` in both executables.
+The deployment uses Huihui Qwen3-Omni 30B A3B Instruct Abliterated via `local-omni.service`. The shared server uses 2× YaRN scaling from a 65,536-token training context. The two slots draw from one 131,072-token cache. Effective recall in the extended range must be tested separately. BluebookOS submits text and tools. Keep the provider's chat template defaults and omit thinking overrides. CMake embeds `src/kernel/tools.json` in both executables.
 
 Request body:
 
@@ -548,7 +536,7 @@ Request body:
 
 The SSE parser collects `choices[0].delta.content` and `delta.tool_calls` by index, including deltas with null content. A finish reason or `data: [DONE]` marks completion. Parse arguments only after the full call arrives. An assistant message carries the tool call ID, name and JSON-encoded arguments. Its result uses the same `tool_call_id`. Trim complete turns together when fitting history to the token budget.
 
-WASM CORS: the app is served from `http://127.0.0.1:<port>`. Document that the LLM server must send `Access-Control-Allow-Origin` or the user must run `bluebookd` as a proxy (`/v1/*` forwarded). `bluebookd` always proxies `/v1` to `base_url` to make the WASM UI work.
+WASM CORS: the app is served from `http://127.0.0.1:<port>`. Document that the LLM server must send `Access-Control-Allow-Origin` or the user must run `bluebookosd` as a proxy (`/v1/*` forwarded). `bluebookosd` always proxies `/v1` to `base_url` to make the WASM UI work.
 
 Errors: connection refused, HTTP 4xx/5xx, empty choices → inspector + Aria one-liner. Do not crash the frame loop.
 
@@ -563,11 +551,11 @@ struct Assembled {
 Assembled assemble(const Uni& uni, string addendum, const Session& s, int token_budget);
 ```
 
-`Uni` is the parsed JSON of `bluebook.uni` plus the original raw string. Always send the **raw file text** as the system content, not a re-serialized JSON (key order and whitespace in the file are canonical). Validate on load: top-level object has `bbos_system`. If missing, refuse to boot with a UI error.
+`Uni` is the parsed JSON of `bluebookos.uni` plus the original raw string. Always send the **raw file text** as the system content, not a re-serialized JSON (key order and whitespace in the file are canonical). Validate on load: top-level object has `bluebookos_system`. If missing, refuse to boot with a UI error.
 
 Estimate tokens with `ceil(utf8_bytes / 4)` and allow for message markers and tool IDs. From `context_tokens`, reserve the tool schema, `max_tokens` for the response and 512 tokens of template overhead. Drop oldest turns from the request first as in §9.1. For llama.cpp HTTP 400 `exceed_context_size_error`, retry with half as many turns rounded up. Never retry tool actions. If the newest turn alone cannot fit, report a context error.
 
-`bluebook.uni` is also always present at `/sys/prompt/bluebook.uni` so the kernel can `fs_read` it.
+`bluebookos.uni` is also always present at `/sys/prompt/bluebookos.uni` so the kernel can `fs_read` it.
 
 ## 14. UI
 
@@ -580,7 +568,7 @@ Single `frame()`:
 
 ### 14.1 Terminal
 
-Classic prompt `bbos:<cwd>$ `. History up/down. Builtins in §11. Output is a ring of 2000 lines. Kernel replies that originate from a terminal submission are also appended here.
+Use the `BluebookOS:<cwd>$ ` prompt with up/down history. The native and WASM desktops share libvterm with 2,000 lines of scrollback. The web terminal uses xterm.js with 10,000 lines. Provide tabs, copy, paste, search, clear, font size, expand, help and a visible Host toggle. Host sessions use a separate display and input path for raw PTY traffic, resize, keyboard, mouse, bracketed paste, alternate screens and terminal replies. Restore the virtual terminal on disconnect.
 
 ### 14.2 File manager
 
@@ -620,31 +608,32 @@ Keep the widget set this small on purpose.
 
 ### 15.1 Native `main.cpp`
 
-`sokol_main` → `init` (db, vfs, uni, imgui), `frame`, `cleanup` (WAL checkpoint, join HTTP). Window title `BlueBook.os`. Default 1400×900.
+`sokol_main` → `init` (db, vfs, uni, imgui), `frame`, `cleanup` (WAL checkpoint, join HTTP). Window title `BluebookOS`. Default 1400×900.
 
 ### 15.2 WASM
 
-Emscripten flags: `-s USE_WEBGL2=1 -s ALLOW_MEMORY_GROWTH=1 -s FETCH=1 -s FORCE_FILESYSTEM=1 -lidbfs.js -s EXPORTED_RUNTIME_METHODS=['FS','UTF8ToString']`. Canvas full window. `index.html` loads the wallpaper as `<style>` fallback before WASM starts.
+Use Emscripten WebGL2, memory growth, Asyncify, fetch via EM_ASYNC_JS and IDBFS. Canvas full window. `index.html` loads the wallpaper as `<style>` fallback before WASM starts.
 
-First frame: `FS.mkdir('/bluebook'); FS.mount(IDBFS, {}, '/bluebook'); FS.syncfs(true, ...)`.
+First frame: `FS.mkdir('/bluebookos'); FS.mount(IDBFS, {}, '/bluebookos'); FS.syncfs(true, ...)`.
 
-### 15.3 `bluebookd`
+### 15.3 `bluebookosd`
 
-The [Linux user service](deploy/bluebookd.service) starts `~/.local/bin/bluebookd --bind 127.0.0.1 --port 9601` with `BLUEBOOK_ROOT=~/Projects/bluebook.os` and `BLUEBOOK_HOME=~/.bluebook`. It requests `local-omni.service` for the loopback model endpoint. Remote clients can connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
+The [Linux user service](deploy/bluebookosd.service) starts `~/.local/bin/bluebookosd --bind 127.0.0.1 --port 9601 --www build/native/web` with `BLUEBOOKOS_ROOT=~/Projects/BluebookOS` and `BLUEBOOKOS_HOME=~/.bluebookos`. It requests `local-omni.service` for the loopback model endpoint. Remote clients can connect with `ssh -N -L 9601:127.0.0.1:9601 linux-host` and open `http://127.0.0.1:9601`. See the [deployment instructions](README.md#run-on-linux).
 
 The optional [private LAN listener](README.md#private-lan-access) serves the web shell over HTTPS on port 9601. It binds only configured private interface addresses and accepts clients from the selected subnets. It forwards the shell page, wallpaper, health check and web shell API. Browser input requires same-origin JSON. The raw model routes remain local.
 
 The daemon serves these routes.
 
-- `GET /` `GET /bluebook.js` `GET /bluebook.wasm` `GET /assets/*` — static
+- `GET /` `GET /bluebookos.js` `GET /bluebookos.wasm` `GET /wasm.js` `GET /assets/*` — static
 - `GET /health` — daemon liveness
 - `GET /v1/*` and `POST /v1/*` — proxy to the loopback LLM
 - `GET /api/state`, `GET /api/ls`, `GET /api/read` — web shell state and virtual files
-- `POST /api/input` — terminal builtin or kernel prompt
+- `POST /api/input` defaults to `mode: "terminal"` for program execution and accepts `mode: "chat"` for dialog. Terminal requests can include dimensions, cwd and epoch to avoid retransmitting unchanged file listings.
+- `POST /api/pty` on the loopback daemon handles open, status, input, output, resize, close, visitor listing, approval and revocation. Only the [private LAN listener](deploy/bluebookos-lan.conf) forwards a visitor identity, with replaced headers. Host controls require the local owner launcher. Reject cross-origin requests. Keep all PTY state and authorization out of model requests and the VFS.
 
 ### 15.4 Embedded assets
 
-CMake `file(READ ... HEX)` or `incbin` for `bluebook.uni` and both wallpapers so the binary boots without a cwd. On disk copies still exist for editing. Boot copies them into the VFS if the VFS copies are missing.
+CMake `file(READ ... HEX)` or `incbin` for `bluebookos.uni` and both wallpapers so the binary boots without a cwd. On disk copies still exist for editing. Boot copies them into the VFS if the VFS copies are missing.
 
 ## 16. Build
 
@@ -653,13 +642,17 @@ CMake ≥ 3.20. Generator: Ninja.
 ```
 cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native
+cmake --install build/native --prefix "$PWD/build/dist/native"
 
-# after emsdk activate:
+# After activating emsdk
 emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/wasm
+cmake --install build/wasm --prefix "$PWD/build/dist/wasm"
 ```
 
-`cmake/Fetch*.cmake` uses `FetchContent` for Sokol, Dear ImGui (docking), nlohmann/json, cpp-httplib, sqlite amalgamation, stb.
+From `build/dist/native`, run `./bluebookosd --www web` for the browser terminal or `./bluebookosd --www ../wasm` for the WASM desktop. Each installation includes the notices described in §24.
+
+CMake uses `FetchContent` for pinned dependencies. See [THIRD_PARTY.md](THIRD_PARTY.md) for the component list and licenses.
 
 Host packages (user-space if no root):
 
@@ -668,59 +661,53 @@ Host packages (user-space if no root):
 - emsdk cloned to `~/emsdk` (install if missing; no sudo)
 - If Sokol’s Linux backend needs X11/GL headers, `apt-get download` the `-dev` debs and `dpkg-deb -x` into `third_party/sysroot`, then pass `--sysroot` / `CMAKE_PREFIX_PATH`. Do not require sudo.
 
-Tests: `ctest` in `build/native`. WASM is smoke-tested by `node` instantiating the module if `node` exists; otherwise skip.
+Run CTest in both build directories. Emscripten runs the shared suites in Node. The [verification instructions](README.md#verification) cover the daemon, model fixture and real HTTPS proxy.
 
 ## 17. Boot sequence
 
 1. Parse CLI: `--home`, `--llm`, `--daemon`, `--port`, `--reset`.
 2. Resolve home. Create directories.
-3. Open sqlite, migrate, load nodes. If empty, seed (§7.3) and `vcs init`.
-4. Load `bluebook.uni` from embed; if VFS file differs, keep VFS file (user edits win).
+3. Open SQLite, initialize the schema and load nodes. If empty, seed (§7.3) and `vcs init`.
+4. Load `bluebookos.uni` from embed; if VFS file differs, keep VFS file (user edits win).
 5. Use the resolved startup configuration from §12 for the kernel and the VFS seed.
 6. Restore `session.json` if present.
 7. Probe LLM `GET {base}/models` (timeout 2s). Status bar uses the result. Do not block UI.
 8. Enter frame loop. Print terminal banner:
 
 ```
-BlueBook.os
+BluebookOS
 type help
 ```
 
 `--reset` deletes nodes, objects, session; reseeds; does not delete `config.toml`.
 
-## 18. Terminal builtins
+## 18. Terminal commands
 
-| cmd | action |
+| Command | Action |
 | --- | --- |
-| `help` | list builtins + “anything else goes to the kernel” |
-| `ls [path]` | `fs_list` |
-| `cd [path]` | `fs_cd` |
-| `pwd` | print cwd |
-| `cat path` | `fs_read` text |
-| `touch path` | write empty if missing |
-| `rm path` | `fs_remove` |
-| `mkdir path` | `fs_mkdir` |
-| `echo ...` | print; `echo ... > path` writes |
-| `date` | UTC ISO-8601 |
-| `clear` | wipe terminal ring |
-| `git ...` | alias of `vcs ...` |
-| `vcs ...` | dispatch §8.2 |
-| `info` | `kernel_info` |
-| `reboot` | reseed only with confirm; otherwise “use --reset” |
+| `help`, `busybox --list`, `man NAME` | Show shell help, the compiled command registry or an applet's supported options |
+| `busybox --list-host` | Show names reserved for host software |
+| `NAME args`, `run NAME args`, `/bin/NAME args` | Execute the shared program dispatcher |
+| `busybox NAME args` | Execute only a compiled applet |
+| `cd [path]` | Change the virtual working directory |
+| `git ...`, `vcs ...` | Virtual status, log, branch, add, commit or diff |
+| `info` | Inspect the configured kernel |
+| `ask TEXT` | Send the remaining text to chat |
+| `attach` | Display the Host confirmation in the interactive terminal |
 
-Empty line is ignored. Quoted args are v1-simple: `"` only.
+Ignore empty lines. Support single and double quotes, escaped characters, filename globbing, redirection, pipes, command sequences and conditional execution. Preserve binary data within pipelines. Send only stdout to pipes and output files. Batch `sh`, `ash` and `hush` use the same parser with compiled applets and local `cd`. See the [command guide](README.md#terminal-quick-start) for limitations.
 
 ## 19. Logging
 
-Native: `$BLUEBOOK_HOME/kernel.log` plus stderr. WASM: ring in inspector, also `/var/log/kernel.log` in VFS. Levels: `info`, `warn`, `error`. Never log full prompts by default (`[log] prompts=false`).
+Native: `$BLUEBOOKOS_HOME/kernel.log` plus stderr. WASM: ring in inspector, also `/var/log/kernel.log` in VFS. Levels: `info`, `warn`, `error`. Never log full prompts by default (`[log] prompts=false`).
 
 ## 20. Security and isolation
 
-- VFS is the only filesystem the kernel tools see. No host path escape. Native may not `open(2)` anything except `BLUEBOOK_HOME` and read-only assets.
-- WASM has no host FS besides IDBFS `/bluebook`.
+- VFS is the only filesystem the kernel tools see. No host path escape. Native may not `open(2)` anything except `BLUEBOOKOS_HOME` and read-only assets.
+- WASM has no host FS besides IDBFS `/bluebookos`.
 - LLM URL is user config. Default is localhost.
 - Do not eval model-produced C++ in-process in v1. Generated `main.cpp` is stored as text. Running it is out of scope until a later WASM compile step.
-- JSON scripts cannot reference host paths.
+- Host is an explicit, separate terminal mode running a real executable as the current account. Only the local owner can approve HTTPS visitors. Each visitor gets a separate PTY. Self-signed LAN HTTPS requires certificate verification by the operator. No pairing code is required.
 
 ## 21. Testing (minimum)
 
@@ -738,18 +725,18 @@ Native: `$BLUEBOOK_HOME/kernel.log` plus stderr. WASM: ring in inspector, also `
 3. vcs + tests
 4. uni load + assemble
 5. llm client (native), tool loop with fs/vcs tools
-6. generate/cache + json-ui + script interpreter
+6. generate/cache, compiled applets and JavaScript runtime
 7. ImGui shell panels
 8. WASM port + IDBFS + fetch
-9. `bluebookd` proxy
+9. `bluebookosd` proxy
 10. wallpapers, theme, polish
 
 Do not start at the UI. Kernel and VFS must pass tests before Sokol is wired.
 
 ## 23. Naming
 
-Product: **BlueBook.os**. Binary: `bluebook`. Daemon: `bluebookd`. Prompt file: `bluebook.uni`. Prompt `cwd`: `bbos:`. Package/dir: `bluebook.os`. CMake project: `bluebook`.
+Use **BluebookOS** for the product and repository folder. The CMake project and desktop executable are `bluebookos`. The daemon is `bluebookosd`. The system prompt file is `assets/bluebookos.uni`. The terminal prompt starts with `BluebookOS:` followed by the current directory.
 
 ## 24. License and third_party
 
-Apache-2.0 for this code, matching upstream BlueBook.os. Third-party crates keep their own licenses (MIT/Zlib for Sokol and ImGui, MIT for nlohmann/json and httplib, public domain sqlite/stb). Record them in `third_party/NOTICE` when fetched.
+BluebookOS code is licensed under Apache-2.0. Third-party components retain their own licenses. Distribute the complete installation directory, including `LICENSE`, `licenses.txt`, `THIRD_PARTY.md`, `dependency-sources.tsv` and the notices shipped with the web assets.

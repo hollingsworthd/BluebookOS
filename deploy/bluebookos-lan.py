@@ -8,7 +8,7 @@ import re
 import signal
 import subprocess
 
-CONFIG = Path.home() / ".config/bluebook/lan"
+CONFIG = Path.home() / ".config/bluebookos/lan"
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
 
 
@@ -39,7 +39,7 @@ def lan_config(settings, links):
 
 def main():
     runtime = Path(os.environ["RUNTIME_DIRECTORY"])
-    nginx = [Path.home() / ".local/bin/bluebook-nginx", "-e", "stderr",
+    nginx = [Path.home() / ".local/bin/bluebookos-nginx", "-e", "stderr",
              "-p", runtime, "-c", "nginx.conf"]
     template = Path(__file__).with_suffix(".conf").read_text()
     # Paths in nginx.conf are relative to the private runtime directory.

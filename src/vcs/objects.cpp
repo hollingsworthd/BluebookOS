@@ -78,7 +78,7 @@ Tree decode_tree(const ByteVec& payload) {
     TreeEntry e;
     e.name = name;
     e.kind = (mode == "40000") ? NodeKind::Dir : NodeKind::File;
-    std::memcpy(e.hash.begin(), payload.data() + i, 32);
+    std::memcpy(e.hash.data(), payload.data() + i, 32);
     e.mode = (e.kind == NodeKind::Dir) ? 040000 : 0100644;
     i += 32;
     t.entries.push_back(e);

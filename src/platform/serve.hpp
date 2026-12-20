@@ -18,7 +18,7 @@ struct DaemonCfg {
   Persist* persist = nullptr;
 };
 
-// bluebookd: local web shell, static assets, /v1 LLM proxy.
+// bluebookosd: local web shell, static assets, /v1 LLM proxy.
 class Daemon {
 public:
   Err start(const DaemonCfg& cfg);

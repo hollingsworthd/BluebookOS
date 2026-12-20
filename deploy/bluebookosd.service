@@ -1,0 +1,23 @@
+[Unit]
+Description=BluebookOS local web daemon
+Wants=local-omni.service
+After=local-omni.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/BluebookOS
+Environment="BLUEBOOKOS_ROOT=%h/Projects/BluebookOS"
+Environment="BLUEBOOKOS_HOME=%h/.bluebookos"
+Environment="BLUEBOOKOS_LLM_URL=http://127.0.0.1:9931/v1"
+ExecStart=%h/.local/bin/bluebookosd --bind 127.0.0.1 --port 9601 --www build/native/web
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+LimitCORE=0
+StandardOutput=null
+StandardError=null
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

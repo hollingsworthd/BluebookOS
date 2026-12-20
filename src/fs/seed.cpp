@@ -28,7 +28,7 @@ Err seed_apply(VFS& vfs, const std::string& hostname, const std::string& config_
   };
 
   if (!is_ok(write_file("/etc/hostname", hostname + "\n"))) return Err::Io;
-  if (!is_ok(write_file("/etc/bluebook.toml", config_toml))) return Err::Io;
-  if (!is_ok(write_file("/var/log/kernel.log", "BlueBook.os kernel log\n"))) return Err::Io;
+  if (!is_ok(write_file("/etc/bluebookos.toml", config_toml))) return Err::Io;
+  if (!is_ok(write_file("/var/log/kernel.log", "BluebookOS kernel log\n"))) return Err::Io;
   return Err::Ok;
 }

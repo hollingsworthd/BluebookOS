@@ -54,7 +54,7 @@ dkms.conf
 # debug information files
 *.dwo
 
-# BlueBook.os build
+# BluebookOS build
 /build/
 /third_party/
 *.deb

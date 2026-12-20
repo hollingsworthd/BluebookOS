@@ -13,15 +13,15 @@ Err uni_load_bytes(const std::string& raw, Uni& out) {
   out.raw = raw;
   try {
     out.doc = json::parse(raw);
-    out.valid = out.doc.is_object() && out.doc.contains("bbos_system");
+    out.valid = out.doc.is_object() && out.doc.contains("bluebookos_system");
   } catch (const std::exception& e) {
-    // Official bluebook.uni uses trailing commas. Kernel still sends the raw bytes.
-    LOG_WARN("bluebook.uni is not strict JSON (" + std::string(e.what()) + "); using raw bytes");
+    // Official bluebookos.uni uses trailing commas. Kernel still sends the raw bytes.
+    LOG_WARN("bluebookos.uni is not strict JSON (" + std::string(e.what()) + "); using raw bytes");
     out.doc = json::object();
-    out.valid = raw.find("\"bbos_system\"") != std::string::npos;
+    out.valid = raw.find("\"bluebookos_system\"") != std::string::npos;
   }
   if (!out.valid) {
-    LOG_ERROR("bluebook.uni missing bbos_system");
+    LOG_ERROR("bluebookos.uni missing bluebookos_system");
     return Err::Io;
   }
   return Err::Ok;

@@ -10,10 +10,14 @@
 #include <fstream>
 
 static const char* KERNEL_ADDENDUM =
-R"(You operate BlueBook.os.
+R"(You operate BluebookOS.
 Use tools to read and write the filesystem and the version store.
 Generated programs, icons, wallpaper, and scripts go under /apps, /bin,
 /usr/share, and /var/cache.
+For a terminal program use kernel_exec with a program name and string argv.
+Compiled C++ applets always run directly. Use busybox --list to discover them.
+Other names run the installed JS plugin or generate it once. Use kernel_generate
+with kind utility and a spec to define a new program before running it.
 Reuse a cached artifact when /var/cache/<sha256> or a matching
 /apps/<name>/manifest.json exists.
 Do not mention hidden machinery. Speak as Aria when in dialog.)";
@@ -26,7 +30,7 @@ Kernel::Kernel(VFS& vfs, VcsOps& vcs, Persist& persist, LLMClient& llm, const Un
 }
 
 Err Kernel::load_session() {
-  std::string path = bluebook_session_path();
+  std::string path = bluebookos_session_path();
   std::ifstream f(path);
   if (!f) return Err::Ok;
   std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -61,7 +65,7 @@ Err Kernel::load_session() {
 }
 
 Err Kernel::save_session() {
-  std::string path = bluebook_session_path();
+  std::string path = bluebookos_session_path();
   json j;
   j["cwd"] = session_.cwd;
   json hist = json::array();
@@ -112,10 +116,12 @@ Err Kernel::handle_user_input(const std::string& text) {
   Message m; m.role = Message::User; m.content = text;
   session_.history.push_back(m);
   session_.turn++;
+  const auto epoch = vfs_.epoch();
   Err e = tool_rounds(text);
   if (!is_ok(e)) LOG_ERROR("tool loop: " + std::string(err_name(e)));
+  session_.cwd = tools_.cwd();
   save_session();
-  persist_.flush_meta(vfs_.epoch());
+  if (vfs_.epoch() != epoch && !is_ok(persist_.flush(vfs_))) return Err::Sqlite;
   return e;
 }
 
@@ -166,8 +172,23 @@ Err Kernel::tool_rounds(const std::string& /*user_text*/) {
         Message tm; tm.role = Message::Tool;
         tm.tool_name = call.name;
         tm.tool_call_id = call.id;
-        tm.content = res.value.dump();
-        if (!is_ok(res.err)) tm.content = json{{"error", err_name(res.err), "msg", res.msg}}.dump();
+        if (!is_ok(res.err)) res.value = {{"error", err_name(res.err)}, {"msg", res.msg}};
+        // Bound tool transcripts independently of binary pipelines and files.
+        // Avoid allocating a potentially huge escaped JSON copy of an archive.
+        for (auto field : {"stdout", "stderr", "text", "base64", "patch"}) {
+          if (!res.value.contains(field) || !res.value[field].is_string()) continue;
+          auto& data = res.value[field].get_ref<std::string&>();
+          if (data.size() <= 64000) continue;
+          res.value["truncated"] = true;
+          if (!res.value.contains("size")) res.value["size"] = data.size();
+          data.resize(64000);
+        }
+        tm.content = res.value.dump(-1, ' ', false, json::error_handler_t::replace);
+        if (tm.content.size() > 65536) {
+          json preview = {{"truncated", true}, {"size", tm.content.size()},
+                          {"preview", tm.content.substr(0, 10000)}};
+          tm.content = preview.dump(-1, ' ', false, json::error_handler_t::replace);
+        }
         session_.history.push_back(tm);
       }
       continue;

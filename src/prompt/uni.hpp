@@ -5,7 +5,7 @@
 
 #include <string>
 
-// bluebook.uni: raw bytes + parsed JSON. Never re-serialized.
+// bluebookos.uni: raw bytes + parsed JSON. Never re-serialized.
 struct Uni {
   std::string raw;      // exact file bytes
   json doc;             // parsed
@@ -18,5 +18,5 @@ Err uni_load_file(const std::string& path, Uni& out);
 // Load from an in-memory buffer (embedded assets).
 Err uni_load_bytes(const std::string& raw, Uni& out);
 
-// Valid when top-level object has "bbos_system".
-inline bool uni_valid(const Uni& u) { return u.valid && u.doc.contains("bbos_system"); }
+// The loader also recognizes the marker in an unparsed raw prompt.
+inline bool uni_valid(const Uni& u) { return u.valid; }

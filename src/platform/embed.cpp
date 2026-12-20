@@ -1,31 +1,34 @@
 #include "platform/embed.hpp"
-#include "core/log.hpp"
-#include "util/path.hpp"
 
 #include <cstdlib>
-#include <fstream>
-#include <iostream>
+#ifndef BLUEBOOKOS_WASM
+#include <filesystem>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#endif
 
-Err load_asset_bytes(const std::string& name, ByteVec& out) {
-  for (const auto& cand : asset_candidate_paths(name)) {
-    std::ifstream f(cand, std::ios::binary);
-    if (f) {
-      out.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-      return Err::Ok;
-    }
-  }
-  LOG_ERROR("asset not found: " + name);
-  return Err::Io;
+std::string application_directory() {
+#ifdef BLUEBOOKOS_WASM
+  return "/";
+#else
+  namespace fs = std::filesystem;
+  std::error_code error;
+#ifdef __APPLE__
+  uint32_t size = 0;
+  _NSGetExecutablePath(nullptr, &size);
+  std::string path(size, '\0');
+  if (_NSGetExecutablePath(path.data(), &size) != 0) return {};
+  const auto executable = fs::canonical(path.c_str(), error);
+#else
+  const auto executable = fs::canonical("/proc/self/exe", error);
+#endif
+  return error ? std::string{} : executable.parent_path().string() + "/";
+#endif
 }
 
-std::vector<std::string> asset_candidate_paths(const std::string& name) {
-  std::vector<std::string> out;
-  if (const char* root = getenv("BLUEBOOK_ROOT")) {
-    out.push_back(std::string(root) + "/assets/" + name);
-  }
-  out.push_back("assets/" + name);
-  out.push_back("../assets/" + name);
-  out.push_back("../../assets/" + name);
-  out.push_back("/home/daniel/Projects/bluebook.os/assets/" + name);
-  return out;
+std::string assets_directory() {
+  if (const char* root = std::getenv("BLUEBOOKOS_ROOT"); root && *root)
+    return std::string(root) + "/assets";
+  return application_directory() + "assets";
 }

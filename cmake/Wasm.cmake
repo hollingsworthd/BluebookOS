@@ -1,13 +1,11 @@
-# WASM toolchain hints (used with emcmake).
-# Emscripten flags are applied to targets in CMakeLists.txt under BLUEBOOK_WASM.
-set(WASM_EMCC_FLAGS
-  -s USE_WEBGL2=1
-  -s ALLOW_MEMORY_GROWTH=1
-  -s FETCH=1
-  -s FORCE_FILESYSTEM=1
-  -lidbfs.js
-  -s EXPORTED_RUNTIME_METHODS="['FS','UTF8ToString']"
-  -s MODULARIZE=1
-  -s EXPORT_NAME="BlueBookModule"
+# The shell suspends during fetch and IDBFS synchronization.
+target_compile_definitions(bluebookos PRIVATE SOKOL_GLES3)
+target_link_options(bluebookos PRIVATE
+  -sUSE_WEBGL2=1 -sFORCE_FILESYSTEM=1
+  -sMODULARIZE=1 -sEXPORT_NAME=BluebookOSModule
+  --embed-file "${CMAKE_SOURCE_DIR}/assets/bluebookos.uni@/assets/bluebookos.uni"
 )
-set(WASM_OUTPUT_NAME bluebook)
+set_property(TARGET bluebookos APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/assets/bluebookos.uni")
+configure_file(web/wasm.html index.html COPYONLY)
+configure_file(assets/Wallpaper1.png assets/Wallpaper1.png COPYONLY)
+configure_file(web/wasm.js wasm.js COPYONLY)

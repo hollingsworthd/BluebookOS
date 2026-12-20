@@ -4,6 +4,7 @@
 #include <httplib.h>
 
 #include <cstdlib>
+#include <mutex>
 
 namespace {
 
@@ -36,14 +37,19 @@ public:
     std::string host; int port = 80; std::string path;
     if (!parse_url(url, host, port, path)) return Err::Io;
 
-    httplib::Client cli(host, port);
-    cli.set_connection_timeout(5, 0);
-    cli.set_read_timeout(600, 0);
+    auto cli = std::make_shared<httplib::Client>(host, port);
+    cli->set_connection_timeout(5, 0);
+    cli->set_read_timeout(600, 0);
 
     httplib::Headers h;
     for (auto& kv : headers) h.emplace(kv.first, kv.second);
 
-    auto res = cli.Post(path, h, body, "application/json");
+    {
+      std::lock_guard lock(mutex_);
+      if (stopping_) return Err::Http;
+      current_ = cli;
+    }
+    auto res = cli->Post(path, h, body, "application/json");
     if (res) {
       last_status_ = res->status;
       // llama.cpp distinguishes a context overflow from other bad requests.
@@ -67,8 +73,17 @@ public:
 
   int last_status() const override { return last_status_; }
 
+  void stop() override {
+    std::lock_guard lock(mutex_);
+    stopping_ = true;
+    if (auto client = current_.lock()) client->stop();
+  }
+
 private:
   int last_status_ = 0;
+  std::mutex mutex_;
+  std::weak_ptr<httplib::Client> current_;
+  bool stopping_ = false;
 };
 
 }  // namespace

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BluebookOS</title>
+<link rel="license" href="licenses.txt">
+<style>
+  body { margin: 0; background: #101014 url(assets/Wallpaper1.png) center/cover no-repeat; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  output { position: fixed; top: 0.6rem; left: 50%; transform: translateX(-50%);
+    padding: 0.55rem 1rem; font: 14px monospace; color: white; background: #131318;
+    border-bottom: 2px solid #ff2d95; border-radius: 4px; }
+  output:empty { display: none; }
+</style>
+<canvas id="canvas" tabindex="0" aria-label="BluebookOS desktop"></canvas>
+<output id="status">Starting BluebookOS…</output>
+<script src="bluebookos.js"></script>
+<script src="wasm.js"></script>
+</html>

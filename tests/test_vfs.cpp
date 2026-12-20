@@ -2,9 +2,11 @@
 #include "fs/vfs.hpp"
 #include "core/hash.hpp"
 #include "core/time.hpp"
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 #include <string>
+#include <utility>
 
 static void check(Err e, Err expected, const std::string& what) {
   if (e != expected) {
@@ -14,8 +16,94 @@ static void check(Err e, Err expected, const std::string& what) {
   }
 }
 
+static void check_index(VFS& fs) {
+  size_t linked = 0;
+  for (const auto& [parent, entries] : fs.children()) {
+    assert(fs.get_node(parent).id == parent);
+    assert(fs.get_node(parent).kind == NodeKind::Dir);
+    std::string previous;
+    for (NodeId id : entries) {
+      const Node& child = fs.get_node(id);
+      assert(child.id == id && child.parent == parent);
+      assert(previous < child.name);
+      previous = child.name;
+      ++linked;
+    }
+  }
+  assert(linked + 1 == fs.nodes().size());
+}
+
+static void test_directory_index() {
+  VFS fs;
+  std::vector<std::string> files;
+  for (int i = 0; i < 256; ++i) {
+    auto path = "/var/cache/file_" + std::to_string((i * 131) % 256);
+    assert(fs.write(path, {uint8_t(i)}, Create::May, true).err == Err::Ok);
+    files.push_back(std::move(path));
+  }
+  check_index(fs);
+  for (size_t i = 0; i < files.size(); ++i)
+    assert(fs.read(files[i]).value == ByteVec{uint8_t(i)});
+  assert(!fs.exists("/var/cache/file_1000"));
+  assert(!fs.exists("/var/cache/a") && !fs.exists("/var/cache/z"));
+  auto listing = fs.list("/var/cache");
+  assert(listing.value.size() == files.size());
+  assert(std::is_sorted(listing.value.begin(), listing.value.end(),
+                        [](const DirEnt& a, const DirEnt& b) { return a.name < b.name; }));
+
+  // A normalized rename onto itself must preserve the file and its ID.
+  NodeId id = fs.resolve(files[0]).value;
+  auto epoch = fs.epoch();
+  assert(fs.rename(files[0], "/var/cache/./file_0").err == Err::Ok);
+  assert(fs.epoch() == epoch && fs.resolve(files[0]).value == id);
+  assert(fs.read(files[0]).value == ByteVec{0});
+  assert(fs.rename(files[0], files[1]).err == Err::Ok);
+  assert(!fs.exists(files[0]) && fs.resolve(files[1]).value == id);
+  assert(fs.rename(files[1], "/var/cache/z").err == Err::Ok);
+  assert(!fs.exists(files[1]) && fs.resolve("/var/cache/z").value == id);
+  assert(fs.write("/bin/a", {'x'}, Create::May, true).err == Err::Ok);
+  assert(fs.rename("/var/cache/z", "/bin/a").err == Err::Ok);
+  assert(fs.resolve("/bin/a").value == id && !fs.exists("/var/cache/z"));
+  assert(fs.rename("/var", "/var/cache/moved").err == Err::InvalidPath);
+  assert(fs.rename("/var/cache", "/bin").err == Err::NotEmpty);
+  assert(fs.rename("/var/cache", "/bin/sub").err == Err::Ok);
+  assert(fs.exists("/bin/sub/file_1") && !fs.exists("/var/cache"));
+  check_index(fs);
+
+  // Simulate unordered database rows, including a file loaded before its
+  // parent directory. Checkout replaces a VFS by moving the rebuilt tree.
+  VFS restored;
+  restored.restore_begin();
+  auto link = [&](const Node& n) {
+    restored.restore_insert(n);
+    if (n.parent) restored.restore_link(n.parent, n.id);
+  };
+  for (const auto& [key, node] : fs.nodes()) if (node.kind == NodeKind::File) link(node);
+  for (const auto& [key, node] : fs.nodes()) if (node.kind == NodeKind::Dir) link(node);
+  assert(!restored.epoch());
+  fs = std::move(restored);
+  check_index(fs);
+  assert(fs.read("/bin/a").value == ByteVec{0});
+  assert(fs.read("/bin/sub/file_1").err == Err::Ok);
+  assert(fs.remove("/bin/sub/file_1", false).err == Err::Ok);
+  assert(!fs.exists("/bin/sub/file_1"));
+  assert(fs.remove("/bin", true).err == Err::Ok);
+  assert(!fs.exists("/bin/a"));
+  assert(fs.write("/bin/a", {'b'}, Create::May, true).err == Err::Ok);
+  assert(fs.read_text("/bin/a").value == "b");
+  check_index(fs);
+  fs.restore_begin();
+  check_index(fs);
+  assert(!fs.exists("/bin/a"));
+}
+
 int main() {
   VFS vfs;
+  test_directory_index();
+  assert(vfs.read_text("/proc/mounts").value == "root / vfs rw 0 0\nproc /proc proc rw 0 0\n");
+  assert(vfs.write("/binary", {0xff}, Create::May, true).err == Err::Ok);
+  assert(vfs.read_text("/binary").err == Err::InvalidUtf8);
+  assert(vfs.read("/binary").value == ByteVec{0xff});
 
   // normalize
   assert(normalize_path("/a//b/./c/../d") == "/a/b/d");

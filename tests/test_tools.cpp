@@ -40,12 +40,12 @@ public:
 
 int main() {
   // This process must never read or write a real user's session.
-  assert(setenv("BLUEBOOK_HOME", "/dev/null", 1) == 0);
-  assert(setenv("BLUEBOOK_LLM_CONTEXT", "32768", 1) == 0);
+  assert(setenv("BLUEBOOKOS_HOME", "/dev/null", 1) == 0);
+  assert(setenv("BLUEBOOKOS_LLM_CONTEXT", "32768", 1) == 0);
   assert(LLMClient::Config::from_environment().context_tokens == 32768);
-  assert(setenv("BLUEBOOK_LLM_CONTEXT", "128K", 1) == 0);
+  assert(setenv("BLUEBOOKOS_LLM_CONTEXT", "128K", 1) == 0);
   assert(LLMClient::Config::from_environment().context_tokens == 131072);
-  unsetenv("BLUEBOOK_LLM_CONTEXT");
+  unsetenv("BLUEBOOKOS_LLM_CONTEXT");
   Persist persist;
   if (persist.open(":memory:") != Err::Ok) return 1;
   DB& db = persist.db();
@@ -56,7 +56,7 @@ int main() {
   Refs refs(db);
   VcsOps vcs(vfs, objects, index, refs);
 
-  std::string raw = R"({"bbos_system":{"meta":{"observer_state":"sealed"}}})";
+  std::string raw = R"({"bluebookos_system":{"meta":{"observer_state":"sealed"}}})";
   Uni uni;
   assert(uni_load_bytes(raw, uni) == Err::Ok);
 
@@ -65,8 +65,8 @@ int main() {
   LLMClient llm(LLMClient::Config{}, std::move(transport));
   const std::string expected = "huihui-qwen3-omni-30b-a3b-instruct-abliterated";
   assert(llm.config().model == expected);
-  if (seed_apply(vfs, "bluebook", llm.config().seed_toml()) != Err::Ok) return 1;
-  auto seed = vfs.read_text("/etc/bluebook.toml");
+  if (seed_apply(vfs, "bluebookos", llm.config().seed_toml()) != Err::Ok) return 1;
+  auto seed = vfs.read_text("/etc/bluebookos.toml");
   assert(is_ok(seed.err));
   assert(seed.value.find("model = \"" + expected + "\"") != std::string::npos);
   assert(seed.value.find("base_url = \"" + llm.config().base_url + "\"") != std::string::npos);
@@ -122,14 +122,14 @@ int main() {
     assert(schema.size() == 20);
     wire->response = R"(data: {"choices":[{"delta":{"content":null,"tool_calls":[{"index":0,"id":"call_A","function":{"name":"fs_read","arguments":"{\"path\":"}}]}}]}
 
-data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"/etc/bluebook.toml\"}"}}]},"finish_reason":"tool_calls"}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"/etc/bluebookos.toml\"}"}}]},"finish_reason":"tool_calls"}]}
 
 data: [DONE]
 
 )";
     ChatResponse reply;
     int callbacks = 0;
-    std::vector<ChatMessage> messages = {{"user", "Check the model in /etc/bluebook.toml"}};
+    std::vector<ChatMessage> messages = {{"user", "Check the model in /etc/bluebookos.toml"}};
     auto err = llm.chat(messages, schema, true, true, {}, [&](const ToolCall&) { ++callbacks; }, reply);
     if (!is_ok(err) || reply.tool_calls.size() != 1) return 1;
     assert(reply.ok && reply.http_status == 200 && callbacks == 1);

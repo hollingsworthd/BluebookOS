@@ -1,17 +1,4 @@
-# Fetch Dear ImGui (docking), nlohmann/json, cpp-httplib.
-include(FetchContent)
-FetchContent_Declare(
-  dear_imgui
-  GIT_REPOSITORY https://github.com/ocornut/imgui.git
-  GIT_TAG        master
-)
-FetchContent_Declare(
-  nlohmann_json
-  GIT_REPOSITORY https://github.com/nlohmann/json.git
-  GIT_TAG        v3.11.3
-)
-FetchContent_Declare(
-  cpp_httplib
-  GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-  GIT_TAG        v0.15.0
-)
+# Dear ImGui docking branch, pinned alongside sokol_imgui.h.
+bluebookos_source(imgui
+  https://codeload.github.com/ocornut/imgui/zip/59cd7cafc206d694cc0564d440778af9940ab4be
+  a5224bdc6804dd2d699b0d5c6302f84286f6bcdc6a057b98216df6cfea8d72c9)

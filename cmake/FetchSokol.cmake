@@ -1,7 +1,3 @@
-# Fetch Sokol (sokol_gfx, sokol_app, sokol_imgui, sokol_glue) - header only.
-include(FetchContent)
-FetchContent_Declare(
-  sokol
-  GIT_REPOSITORY https://github.com/floooh/sokol.git
-  GIT_TAG        master
-)
+bluebookos_source(sokol
+  https://codeload.github.com/floooh/sokol/zip/01538378638083c7e724b48126b5ae8f061c5616
+  324c73c2e52e69809f9c242e75f0e572ca783a94f681cd4d27c0ec1f4b652c51)

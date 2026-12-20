@@ -1,4 +1,5 @@
 #include "core/log.hpp"
+#include "platform/home.hpp"
 
 #include <ctime>
 #include <fstream>
@@ -9,12 +10,6 @@
 
 static std::mutex g_log_mutex;
 static bool g_prompts = false;
-
-static std::string log_path() {
-  const char* home = getenv("BLUEBOOK_HOME");
-  std::string base = home ? home : std::string(getenv("HOME")) + "/.bluebook";
-  return base + "/kernel.log";
-}
 
 void log_write(LogLevel level, const std::string& message) {
   std::lock_guard<std::mutex> lock(g_log_mutex);
@@ -27,7 +22,7 @@ void log_write(LogLevel level, const std::string& message) {
                     : (level == LogLevel::Warn)  ? "warn" : "info";
   std::string line = std::string(timebuf) + " [" + lvl + "] " + message + "\n";
   std::cerr << line;
-  std::ofstream of(log_path(), std::ios::app);
+  std::ofstream of(bluebookos_home() + "/kernel.log", std::ios::app);
   if (of) of << line;
 }
 

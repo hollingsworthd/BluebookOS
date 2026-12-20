@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <sstream>
+#include <utility>
 
 static const uint32_t kDirMode = 0755;
 static const uint32_t kFileMode = 0644;
@@ -31,14 +32,29 @@ void VFS::bump_epoch() { ++vfs_epoch_; }
 
 NodeId VFS::alloc_id() { return next_id_++; }
 
+std::vector<NodeId>::const_iterator VFS::child_position(
+    const std::vector<NodeId>& entries, const std::string& name) const {
+  return std::lower_bound(entries.begin(), entries.end(), name,
+      [this](NodeId id, const std::string& key) { return get_node(id).name < key; });
+}
+
+void VFS::link_child(NodeId parent, NodeId child) {
+  auto& entries = children_[parent];
+  const auto pos = child_position(entries, get_node(child).name);
+  if (pos == entries.end() || *pos != child) entries.insert(pos, child);
+}
+
+void VFS::unlink_child(const Node& child) {
+  auto& entries = children_.at(child.parent);
+  const auto pos = child_position(entries, child.name);
+  if (pos != entries.end() && *pos == child.id) entries.erase(pos);
+}
+
 NodeId VFS::find_child(NodeId parent, const std::string& name) const {
-  auto it = children_.find(parent);
+  const auto it = children_.find(parent);
   if (it == children_.end()) return 0;
-  for (NodeId id : it->second) {
-    auto nit = nodes_.find(id);
-    if (nit != nodes_.end() && nit->second.name == name) return id;
-  }
-  return 0;
+  const auto pos = child_position(it->second, name);
+  return pos != it->second.end() && get_node(*pos).name == name ? *pos : 0;
 }
 
 const Node& VFS::get_node(NodeId id) const {
@@ -100,18 +116,15 @@ Result<std::vector<DirEnt>> VFS::list(const std::string& path) {
   auto id_r = resolve_dir(path);
   if (!is_ok(id_r.err)) { r.err = id_r.err; r.msg = id_r.msg; return r; }
   auto it = children_.find(id_r.value);
-  std::vector<DirEnt> out;
   if (it != children_.end()) {
+    r.value.reserve(it->second.size());
     for (NodeId id : it->second) {
       auto nit = nodes_.find(id);
       if (nit == nodes_.end()) continue;
       const Node& n = nit->second;
-      out.push_back(DirEnt{n.name, n.kind, n.size, n.mtime, n.mode});
+      r.value.push_back(DirEnt{n.name, n.kind, n.size, n.mtime, n.mode});
     }
-    std::sort(out.begin(), out.end(),
-              [](const DirEnt& a, const DirEnt& b) { return a.name < b.name; });
   }
-  r.value = out;
   return r;
 }
 
@@ -120,17 +133,19 @@ Hash VFS::compute_file_hash(const ByteVec& data) { return sha256_hash(data); }
 void VFS::recompute_dir_hash(NodeId id) {
   auto it = children_.find(id);
   if (it == children_.end()) return;
-  std::string canon;
+  ByteVec canon;
+  canon.reserve(it->second.size() * 40);
   for (NodeId cid : it->second) {
     auto nit = nodes_.find(cid);
     if (nit == nodes_.end()) continue;
     const Node& n = nit->second;
-    canon += n.name;
+    canon.insert(canon.end(), n.name.begin(), n.name.end());
     canon.push_back('\0');
     canon.push_back((char)(n.kind == NodeKind::Dir ? 1 : 0));
-    canon.append(reinterpret_cast<const char*>(n.content_hash.data()), 32);
+    canon.insert(canon.end(), n.content_hash.begin(), n.content_hash.end());
   }
-  nodes_[id].content_hash = sha256_hash(ByteVec(canon.begin(), canon.end()));
+  nodes_[id].content_hash = sha256_hash(canon);
+  dirty_.insert(id);
 }
 
 void VFS::recompute_dir_hash_recursive(NodeId id) {
@@ -152,32 +167,41 @@ void VFS::remove_subtree(NodeId id) {
     for (NodeId cid : it->second) remove_subtree(cid);
     children_.erase(it);
   }
+  dirty_.erase(id);
+  removed_.insert(id);
   nodes_.erase(id);
-  // remove from parent's children
-  auto nit = nodes_.find(id); // already erased
-  (void)nit;
+}
+
+Result<const ByteVec*> VFS::file_bytes(const std::string& path) const {
+  auto id = resolve(path);
+  if (!is_ok(id.err)) return {id.err, nullptr, id.msg};
+  const auto& node = get_node(id.value);
+  if (node.kind != NodeKind::File) return {Err::NotFound, nullptr, "not a file"};
+  return {Err::Ok, &node.content, {}};
 }
 
 Result<ByteVec> VFS::read(const std::string& path) {
   if (is_synthetic(path)) {
     return read_synthetic(path, "", "", 0, 0);  // caller fills real values
   }
-  auto id_r = resolve(path);
-  if (!is_ok(id_r.err)) { Result<ByteVec> r; r.err = id_r.err; r.msg = id_r.msg; return r; }
-  auto it = nodes_.find(id_r.value);
-  if (it == nodes_.end() || it->second.kind != NodeKind::File) {
-    Result<ByteVec> r; r.err = Err::NotFound; r.msg = "not a file"; return r;
-  }
-  Result<ByteVec> r; r.value = it->second.content; return r;
+  auto bytes = file_bytes(path);
+  if (!is_ok(bytes.err)) return {bytes.err, {}, bytes.msg};
+  return {Err::Ok, *bytes.value, {}};
 }
 
 Result<std::string> VFS::read_text(const std::string& path) {
-  auto r = read(path);
-  if (!is_ok(r.err)) { Result<std::string> rr; rr.err = r.err; rr.msg = r.msg; return rr; }
-  if (!is_valid_utf8(std::string(r.value.begin(), r.value.end()))) {
-    Result<std::string> rr; rr.err = Err::InvalidUtf8; rr.msg = "not valid UTF-8"; return rr;
+  Result<std::string> text;
+  if (is_synthetic(path)) {
+    auto data = read_synthetic(path, "", "", 0, 0);
+    if (!is_ok(data.err)) return {data.err, {}, data.msg};
+    text.value.assign(data.value.begin(), data.value.end());
+  } else {
+    auto data = file_bytes(path);
+    if (!is_ok(data.err)) return {data.err, {}, data.msg};
+    text.value.assign(data.value->begin(), data.value->end());
   }
-  Result<std::string> rr; rr.value = std::string(r.value.begin(), r.value.end()); return rr;
+  if (!is_valid_utf8(text.value)) return {Err::InvalidUtf8, {}, "not valid UTF-8"};
+  return text;
 }
 
 Result<Node> VFS::write(const std::string& path, const ByteVec& data,
@@ -186,6 +210,7 @@ Result<Node> VFS::write(const std::string& path, const ByteVec& data,
   std::string np = normalize_path(path);
   if (np.empty()) { r.err = Err::InvalidPath; r.msg = "invalid path"; return r; }
   if (np == "/") { r.err = Err::IsDir; r.msg = "cannot write root"; return r; }
+  if (np == "/proc/kernel" || np == "/proc/mounts") return {Err::InvalidPath, {}, "read-only file"};
   std::string parent = parent_path(np);
   std::string name = last_segment(np);
 
@@ -218,6 +243,7 @@ Result<Node> VFS::write(const std::string& path, const ByteVec& data,
     n.mtime = now_unix_seconds();
     n.size = (int64_t)data.size();
     n.content_hash = compute_file_hash(data);
+    dirty_.insert(existing);
     bump_epoch();
     recompute_dir_hash(pid);
     r.value = n; return r;
@@ -238,10 +264,11 @@ Result<Node> VFS::write(const std::string& path, const ByteVec& data,
   n.content = data;
   n.content_hash = compute_file_hash(data);
   nodes_[n.id] = n;
-  children_[pid].push_back(n.id);
+  dirty_.insert(n.id);
+  link_child(pid, n.id);
   bump_epoch();
   recompute_dir_hash(pid);
-  r.value = n;
+  r.value = std::move(n);
   return r;
 }
 
@@ -280,11 +307,12 @@ Result<Node> VFS::mkdir(const std::string& path, bool recursive) {
   n.size = 0;
   n.content_hash = compute_file_hash(ByteVec{});
   nodes_[n.id] = n;
-  children_[pid].push_back(n.id);
+  dirty_.insert(n.id);
+  link_child(pid, n.id);
   children_[n.id] = {};
   bump_epoch();
   recompute_dir_hash(pid);
-  r.value = n;
+  r.value = std::move(n);
   return r;
 }
 
@@ -303,16 +331,9 @@ Result<void> VFS::remove(const std::string& path, bool recursive) {
     if (has_children && !recursive) {
       r.err = Err::NotEmpty; r.msg = "directory not empty"; return r;
     }
-    remove_subtree(id);
-  } else {
-    nodes_.erase(id);
   }
-  // remove from parent children
-  auto pit = children_.find(pid);
-  if (pit != children_.end()) {
-    auto& vec = pit->second;
-    vec.erase(std::remove(vec.begin(), vec.end(), id), vec.end());
-  }
+  unlink_child(it->second);
+  remove_subtree(id);
   bump_epoch();
   if (pid != 0) recompute_dir_hash(pid);
   return r;
@@ -347,47 +368,28 @@ Result<void> VFS::rename(const std::string& src, const std::string& dst) {
   }
 
   NodeId existing = find_child(dp, dname);
+  if (existing == sid) return r;
   if (existing != 0) {
-    // replace if file
-    auto eit = nodes_.find(existing);
-    if (eit != nodes_.end() && eit->second.kind == NodeKind::Dir) {
-      auto cit = children_.find(existing);
-      if (cit != children_.end() && !cit->second.empty()) {
-        r.err = Err::NotEmpty; r.msg = "dst dir not empty"; return r;
-      }
-      // remove empty dir target
-      remove_subtree(existing);
-      auto pit = children_.find(dp);
-      if (pit != children_.end()) {
-        auto& vec = pit->second;
-        vec.erase(std::remove(vec.begin(), vec.end(), existing), vec.end());
-      }
-    } else {
-      // replace file target
-      nodes_.erase(existing);
-      auto pit = children_.find(dp);
-      if (pit != children_.end()) {
-        auto& vec = pit->second;
-        vec.erase(std::remove(vec.begin(), vec.end(), existing), vec.end());
-      }
+    auto cit = children_.find(existing);
+    if (cit != children_.end() && !cit->second.empty()) {
+      r.err = Err::NotEmpty; r.msg = "dst dir not empty"; return r;
     }
+    unlink_child(get_node(existing));
+    remove_subtree(existing);
   }
 
   // reparent
-  Node& n = nodes_[sid];
+  Node& n = sit->second;
   NodeId old_parent = n.parent;
+  unlink_child(n);
   n.parent = dp;
   n.name = dname;
   n.mtime = now_unix_seconds();
-  // remove from old parent children
-  auto opit = children_.find(old_parent);
-  if (opit != children_.end()) {
-    auto& vec = opit->second;
-    vec.erase(std::remove(vec.begin(), vec.end(), sid), vec.end());
-  }
-  children_[dp].push_back(sid);
+  link_child(dp, sid);
+  removed_.insert(sid);
+  dirty_.insert(sid);
   bump_epoch();
-  if (old_parent != 0) recompute_dir_hash(old_parent);
+  if (old_parent != dp) recompute_dir_hash(old_parent);
   recompute_dir_hash(dp);
   return r;
 }
@@ -404,6 +406,15 @@ bool VFS::is_descendant(NodeId parent, NodeId id) const {
   return false;
 }
 
+Result<void> VFS::touch(const std::string& path, int64_t mtime) {
+  auto id = resolve(path);
+  if (!is_ok(id.err)) return {id.err, id.msg};
+  nodes_.at(id.value).mtime = mtime;
+  dirty_.insert(id.value);
+  bump_epoch();
+  return {};
+}
+
 Result<void> VFS::chmod(const std::string& path, uint32_t mode) {
   Result<void> r;
   auto id_r = resolve(path);
@@ -411,11 +422,15 @@ Result<void> VFS::chmod(const std::string& path, uint32_t mode) {
   auto it = nodes_.find(id_r.value);
   if (it == nodes_.end()) { r.err = Err::NotFound; r.msg = "not found"; return r; }
   it->second.mode = mode;
+  dirty_.insert(id_r.value);
   bump_epoch();
   return r;
 }
 
 void VFS::restore_begin() {
+  dirty_.clear();
+  removed_.clear();
+  replace_snapshot_ = true;
   nodes_.clear();
   children_.clear();
   Node root;
@@ -428,14 +443,15 @@ void VFS::restore_begin() {
 }
 
 NodeId VFS::restore_insert(Node n) {
-  nodes_[n.id] = n;
-  if (children_.find(n.id) == children_.end()) children_[n.id] = {};
-  if (n.id >= next_id_) next_id_ = n.id + 1;
-  return n.id;
+  const auto id = n.id;
+  if (n.kind == NodeKind::Dir) children_.try_emplace(id);
+  nodes_[id] = std::move(n);
+  if (id >= next_id_) next_id_ = id + 1;
+  return id;
 }
 
 void VFS::restore_link(NodeId parent, NodeId child) {
-  children_[parent].push_back(child);
+  link_child(parent, child);
 }
 
 void VFS::restore_epoch(uint64_t e) { vfs_epoch_ = e; }

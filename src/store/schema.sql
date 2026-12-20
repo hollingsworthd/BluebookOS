@@ -1,4 +1,4 @@
--- BlueBook.os SQLite schema version 1
+-- BluebookOS SQLite schema version 1
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -35,4 +35,14 @@ CREATE TABLE IF NOT EXISTS index_ents (     -- staging
   path    TEXT PRIMARY KEY,
   hash    BLOB NOT NULL,
   mode    INTEGER NOT NULL
+);
+
+-- Only the local compiler writes this table. Never deserialize VFS data as
+-- engine bytecode. The VFS holds portable source for rebuilding on ABI changes.
+CREATE TABLE IF NOT EXISTS plugin_bytecode (
+  source_hash TEXT NOT NULL,
+  abi         TEXT NOT NULL,
+  bytecode    BLOB NOT NULL,
+  digest      TEXT NOT NULL,
+  PRIMARY KEY(source_hash, abi)
 );

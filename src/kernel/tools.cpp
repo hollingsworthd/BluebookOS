@@ -41,13 +41,12 @@ ByteVec base64_decode(const std::string& s) {
 
 Tools::Tools(VFS& vfs, VcsOps& vcs, Persist& persist, LLMClient& llm,
              const Uni& uni, std::string cwd)
-    : vfs_(vfs), cache_(vfs_), vcs_(vcs), persist_(persist), llm_(llm), uni_(uni), cwd_(std::move(cwd)) {}
+    : vfs_(vfs), cache_(vfs_), vcs_(vcs), persist_(persist), llm_(llm), uni_(uni), cwd_(std::move(cwd)),
+      uni_hash_(sha256_hex(uni.raw)) {}
 
 void Tools::clear_events() { events_.clear(); }
 
 void Tools::event(const std::string& line) { events_.push_back(line); }
-
-std::string Tools::uni_hash() const { return sha256_hex(uni_.raw); }
 
 // resolve a possibly-relative path against cwd_
 static std::string resolve_cwd(const std::string& cwd, const std::string& path) {
@@ -59,7 +58,7 @@ static std::string resolve_cwd(const std::string& cwd, const std::string& path) 
 
 // ---------- dispatch ----------
 
-Result<json> Tools::dispatch(const ToolCall& call) {
+Result<json> Tools::dispatch(const ToolCall& call) try {
   Result<json> r;
   r.value = json::object();
   const std::string& name = call.name;
@@ -90,6 +89,8 @@ Result<json> Tools::dispatch(const ToolCall& call) {
 
   r.err = Err::Tool; r.msg = "unknown tool: " + name;
   return r;
+} catch (const json::exception&) {
+  return {Err::Tool, {}, "Invalid arguments for " + call.name};
 }
 
 // ---------- fs ----------
@@ -305,29 +306,32 @@ Result<json> Tools::do_kernel_info(const json& /*a*/) {
 }
 
 Result<json> Tools::do_kernel_exec(const json& a) {
-  Result<json> r; r.value = json::object();
-  std::string path = resolve_cwd(cwd_, a.value("path", ""));
-  json argv = a.value("argv", json::array());
-  r.value["stdout"] = "";
-  r.value["stderr"] = "";
-  r.value["code"] = 0;
-  // v1: .sh or json-ui app or script interpreter handled here minimally.
-  // For now, read the file and echo it (script execution is §11, stubbed).
-  auto rd = vfs_.read(path);
-  if (!is_ok(rd.err)) { r.err = rd.err; r.msg = rd.msg; return r; }
-  r.value["stdout"] = std::string(rd.value.begin(), rd.value.end());
-  event("kernel.exec " + path);
-  return r;
+  if (!a.is_object() || !a.contains("path") || !a["path"].is_string())
+    return {Err::Tool, {}, "Expected a program name or /bin/name"};
+  std::vector<std::string> argv;
+  if (a.contains("argv")) {
+    if (!a["argv"].is_array()) return {Err::Tool, {}, "Expected an argv array"};
+    for (const auto& arg : a["argv"]) {
+      if (!arg.is_string()) return {Err::Tool, {}, "Expected string arguments"};
+      argv.push_back(arg.get<std::string>());
+    }
+  }
+  return run_program(a["path"].get<std::string>(), argv);
 }
 
 Result<json> Tools::do_kernel_generate(const json& a) {
   Result<json> r; r.value = json::object();
+  if (!a.is_object() || !a.contains("kind") || !a["kind"].is_string() ||
+      !a.contains("name") || !a["name"].is_string() || (a.contains("spec") && !a["spec"].is_string()))
+    return {Err::Tool, {}, "Expected string kind, name and spec"};
   std::string kind = a.value("kind", "");
   std::string name = a.value("name", "");
   std::string spec = a.value("spec", "");
   if (kind.empty() || name.empty()) { r.err = Err::Tool; r.msg = "kind+name required"; return r; }
 
-  std::string key = sha256_hex(kind + "\n" + name + "\n" + spec + "\n" + uni_hash());
+  if (kind == "utility" || kind == "plugin") return plugin(name, spec, nullptr);
+
+  std::string key = sha256_hex(kind + "\n" + name + "\n" + spec + "\n" + uni_hash_);
   std::string cache_path = "/var/cache/" + key;
   {
     auto cres = cache_.get(key);
@@ -378,7 +382,8 @@ Result<json> Tools::do_kernel_generate(const json& a) {
   // write cache envelope
   json envelope;
   envelope["files"] = files["files"];
-  auto w = vfs_.write(cache_path, ByteVec(envelope.dump().begin(), envelope.dump().end()),
+  const auto encoded = envelope.dump();
+  auto w = vfs_.write(cache_path, ByteVec(encoded.begin(), encoded.end()),
                       Create::May, true);
   if (!is_ok(w.err)) { r.err = w.err; r.msg = w.msg; return r; }
 

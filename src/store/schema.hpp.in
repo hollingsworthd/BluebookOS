@@ -1,0 +1,3 @@
+#pragma once
+
+inline constexpr char BLUEBOOKOS_SCHEMA[] = R"bbsql(@BLUEBOOKOS_SCHEMA_SQL@)bbsql";

@@ -1,7 +1,5 @@
 #include "fs/persist.hpp"
-#include "core/hash.hpp"
-#include "core/log.hpp"
-#include "core/time.hpp"
+#include "schema.hpp"
 
 #include <cstring>
 
@@ -11,46 +9,52 @@ Persist::~Persist() { db_.close(); }
 Err Persist::open(const std::string& db_path) {
   Err e = db_.open(db_path);
   if (!is_ok(e)) return e;
-  opened_ = true;
-  return migrate();
+  saved_epoch_.reset();
+  return db_.exec(BLUEBOOKOS_SCHEMA);
 }
 
-Err Persist::migrate() {
-  // Read schema.sql and execute it.
-  // The schema is embedded as a literal to avoid a file dependency at runtime.
-  static const char* schema =
-    "CREATE TABLE IF NOT EXISTS meta ("
-    "  key   TEXT PRIMARY KEY,"
-    "  value TEXT NOT NULL"
-    ");"
-    "CREATE TABLE IF NOT EXISTS nodes ("
-    "  id       INTEGER PRIMARY KEY,"
-    "  parent   INTEGER NOT NULL,"
-    "  kind     INTEGER NOT NULL,"
-    "  name     TEXT NOT NULL,"
-    "  mode     INTEGER NOT NULL,"
-    "  mtime    INTEGER NOT NULL,"
-    "  size     INTEGER NOT NULL,"
-    "  hash     BLOB NOT NULL,"
-    "  content  BLOB,"
-    "  UNIQUE(parent, name)"
-    ");"
-    "CREATE INDEX IF NOT EXISTS nodes_parent ON nodes(parent);"
-    "CREATE TABLE IF NOT EXISTS objects ("
-    "  hash    BLOB PRIMARY KEY,"
-    "  type    INTEGER NOT NULL,"
-    "  payload BLOB NOT NULL"
-    ");"
-    "CREATE TABLE IF NOT EXISTS refs ("
-    "  name    TEXT PRIMARY KEY,"
-    "  hash    BLOB NOT NULL"
-    ");"
-    "CREATE TABLE IF NOT EXISTS index_ents ("
-    "  path    TEXT PRIMARY KEY,"
-    "  hash    BLOB NOT NULL,"
-    "  mode    INTEGER NOT NULL"
-    ");";
-  return db_.exec(schema);
+Err Persist::flush(VFS& vfs, const std::function<Err()>& related) {
+  Err e = db_.exec("BEGIN IMMEDIATE;");
+  if (!is_ok(e)) return e;
+
+  // Do not let a stale desktop overwrite changes made by another process
+  // sharing the same BLUEBOOKOS_HOME.
+  if (saved_epoch_) {
+    std::string epoch;
+    e = get_meta("vfs_epoch", epoch);
+    if (e == Err::NotFound) { e = Err::Ok; epoch = "0"; }
+    if (is_ok(e) && epoch != std::to_string(*saved_epoch_)) e = Err::Conflict;
+  }
+  if (is_ok(e) && vfs.replace_snapshot_) {
+    e = db_.exec("DELETE FROM nodes;");
+    for (const auto& [id, node] : vfs.nodes()) {
+      if (!is_ok(e)) break;
+      e = flush_node(node);
+    }
+  } else {
+    // A rename frees the old path before another node can take its place.
+    for (NodeId id : vfs.removed_) {
+      if (!is_ok(e)) break;
+      e = remove_node(id);
+    }
+    for (NodeId id : vfs.dirty_) {
+      if (!is_ok(e)) break;
+      e = flush_node(vfs.get_node(id));
+    }
+  }
+  if (is_ok(e)) e = flush_meta(vfs.epoch());
+  if (is_ok(e) && related) e = related();
+  if (is_ok(e)) e = db_.exec("COMMIT;");
+  if (!is_ok(e)) {
+    db_.exec("ROLLBACK;");
+    conflicted_ = e == Err::Conflict;
+    return e;
+  }
+  vfs.dirty_.clear();
+  vfs.removed_.clear();
+  vfs.replace_snapshot_ = false;
+  saved_epoch_ = vfs.epoch();
+  return Err::Ok;
 }
 
 Err Persist::set_meta(const std::string& key, const std::string& value) {
@@ -130,6 +134,35 @@ Err Persist::flush_meta(uint64_t epoch) {
 }
 
 Err Persist::load(VFS& vfs) {
+  // Read the tree and its version from the same SQLite snapshot.
+  if (!is_ok(db_.exec("BEGIN;"))) return Err::Sqlite;
+  VFS snapshot;
+  auto result = load_snapshot(snapshot);
+  if (is_ok(result)) result = db_.exec("COMMIT;");
+  if (!is_ok(result)) {
+    db_.exec("ROLLBACK;");
+    return result;
+  }
+  vfs = std::move(snapshot);
+  saved_epoch_ = vfs.epoch();
+  conflicted_ = false;
+  return Err::Ok;
+}
+
+Err Persist::refresh(VFS& vfs) {
+  if (conflicted_) return load(vfs);
+#ifndef BLUEBOOKOS_WASM
+  if (!saved_epoch_ || !vfs.dirty_.empty() || !vfs.removed_.empty() || vfs.replace_snapshot_)
+    return Err::Ok;
+  std::string epoch;
+  auto status = get_meta("vfs_epoch", epoch);
+  if (!is_ok(status)) return status;
+  if (epoch != std::to_string(*saved_epoch_)) return load(vfs);
+#endif
+  return Err::Ok;
+}
+
+Err Persist::load_snapshot(VFS& vfs) {
   vfs.restore_begin();
   auto st = db_.prepare(
     "SELECT id, parent, kind, name, mode, mtime, size, hash, content FROM nodes;");
@@ -152,26 +185,19 @@ Err Persist::load(VFS& vfs) {
     if (cb && clen > 0) {
       n.content.assign((const uint8_t*)cb, (const uint8_t*)cb + clen);
     }
-    vfs.restore_insert(n);
-    if (n.parent != 0) vfs.restore_link(n.parent, n.id);
+    const auto parent = n.parent;
+    auto id = vfs.restore_insert(std::move(n));
+    if (parent != 0) vfs.restore_link(parent, id);
     e = st.step();
   }
   st.reset();
   if (!is_ok(e)) return e;
 
-  // epoch + next id
   std::string ep;
-  if (is_ok(get_meta("vfs_epoch", ep))) {
-    vfs.restore_epoch(std::stoull(ep));
-  }
-  // next_id = max id + 1
-  auto st2 = db_.prepare("SELECT COALESCE(MAX(id), 1) FROM nodes;");
-  if (st2.s) {
-    st2.step();
-    if (st2.has_row()) {
-      vfs.restore_next_id((NodeId)st2.column_int64(0) + 1);
-    }
-    st2.reset();
-  }
+  auto status = get_meta("vfs_epoch", ep);
+  if (status != Err::NotFound && !is_ok(status)) return status;
+  vfs.restore_epoch(is_ok(status) ? std::stoull(ep) : 0);
+  vfs.replace_snapshot_ = false;
+  if (status == Err::NotFound) vfs.dirty_.insert(vfs.root_id());
   return Err::Ok;
 }

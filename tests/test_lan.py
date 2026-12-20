@@ -1,4 +1,4 @@
-"""Run locally for address selection, or set BLUEBOOK_LAN_TEST_HOST for live checks."""
+"""Run locally for address selection, or set BLUEBOOKOS_LAN_TEST_HOST for live checks."""
 
 import http.client
 import json
@@ -9,7 +9,7 @@ import ssl
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-lan_config = runpy.run_path(str(ROOT / "deploy/bluebook-lan.py"))["lan_config"]
+lan_config = runpy.run_path(str(ROOT / "deploy/bluebookos-lan.py"))["lan_config"]
 
 
 class NetworkTest(unittest.TestCase):
@@ -37,16 +37,16 @@ class NetworkTest(unittest.TestCase):
             lan_config(self.settings, [])
 
 
-HOST = os.getenv("BLUEBOOK_LAN_TEST_HOST")
+HOST = os.getenv("BLUEBOOKOS_LAN_TEST_HOST")
 
 
-@unittest.skipUnless(HOST, "set BLUEBOOK_LAN_TEST_HOST for live HTTPS tests")
+@unittest.skipUnless(HOST, "set BLUEBOOKOS_LAN_TEST_HOST for live HTTPS tests")
 class LanTest(unittest.TestCase):
     origin = f"https://{HOST}:9601"
 
     def request(self, path, status, headers=None, body=None, tls=True):
         if tls:
-            context = ssl.create_default_context(cafile=os.getenv("BLUEBOOK_LAN_TEST_CA"))
+            context = ssl.create_default_context(cafile=os.getenv("BLUEBOOKOS_LAN_TEST_CA"))
             conn = http.client.HTTPSConnection(HOST, 9601, timeout=10, context=context)
         else:
             conn = http.client.HTTPConnection(HOST, 9601, timeout=10)
@@ -63,7 +63,9 @@ class LanTest(unittest.TestCase):
 
     def test_shell(self):
         self.request("/", 308, tls=False)
-        self.assertIn(b"<title>BlueBook.os</title>", self.request("/", 200))
+        self.assertIn(b"<title>BluebookOS</title>", self.request("/", 200))
+        self.assertIn(b"new Terminal(", self.request("/terminal.js", 200))
+        self.assertTrue(self.request("/vendor/xterm.js", 200))
         self.assertTrue(self.request("/assets/Wallpaper1.png", 200).startswith(b"\x89PNG"))
         self.assertTrue(json.loads(self.request("/health", 200))["ok"])
         self.assertIn("files", json.loads(self.request("/api/state", 200)))
@@ -74,9 +76,12 @@ class LanTest(unittest.TestCase):
 
     def test_boundaries(self):
         self.request("/v1/models", 404)
-        self.request("/assets/bluebook.uni", 404)
+        self.request("/assets/bluebookos.uni", 404)
         self.request("/health", 421, {"Host": "other.local:9601"})
         self.request("/api/state", 403, {"Origin": "https://other.local"})
+        self.request("/api/pty", 403, {}, b"{}")
+        self.request("/api/pty", 403, {"Origin": self.origin, "Content-Type": "application/json"},
+                     b'{"type":"visitors"}')
         self.request("/api/input", 403, {}, b"{}")
         self.request("/api/input", 403, {"Origin": "https://other.local"}, b"{}")
         self.request("/api/input", 415, {"Origin": self.origin}, b"{}")

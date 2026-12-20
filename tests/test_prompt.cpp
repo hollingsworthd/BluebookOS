@@ -5,10 +5,15 @@
 
 int main() {
   // minimal valid uni
-  std::string raw = R"({"bbos_system":{"meta":{"observer_state":"sealed"}}})";
+  std::string raw = R"({"bluebookos_system":{"meta":{"observer_state":"sealed"}}})";
   Uni u;
   assert(uni_load_bytes(raw, u) == Err::Ok);
   assert(uni_valid(u));
+  Uni relaxed;
+  const std::string original = R"({"bluebookos_system":{"universe":"BluebookOS",}})";
+  assert(uni_load_bytes(original, relaxed) == Err::Ok);
+  assert(uni_valid(relaxed) && relaxed.raw == original);
+  assert(uni_load_bytes("{}", relaxed) == Err::Io && !uni_valid(relaxed));
   std::cout << "uni loads OK\n";
 
   // assemble puts system first
@@ -16,7 +21,7 @@ int main() {
   Assembled a = assemble(u, "kernel addendum line", history, 4096);
   assert(!a.messages.empty());
   assert(a.messages[0].role == "system");
-  assert(a.messages[0].content.find("bbos_system") != std::string::npos);
+  assert(a.messages[0].content.find("bluebookos_system") != std::string::npos);
   assert(a.messages[0].content.find("kernel addendum line") != std::string::npos);
   assert(a.messages.size() == 2);  // system + user
   assert(a.messages[1].role == "user");

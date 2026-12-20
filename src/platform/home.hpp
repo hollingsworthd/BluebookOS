@@ -2,7 +2,11 @@
 
 #include <string>
 
-// Resolve BLUEBOOK_HOME (native: ~/.bluebook or $BLUEBOOK_HOME; WASM: IDBFS /bluebook).
-std::string bluebook_home();
-std::string bluebook_store_path();   // store.sqlite location
-std::string bluebook_session_path(); // session.json location
+// Resolve BLUEBOOKOS_HOME (native: ~/.bluebookos or $BLUEBOOKOS_HOME; WASM: IDBFS /bluebookos).
+std::string bluebookos_home();
+std::string bluebookos_store_path();   // store.sqlite location
+std::string bluebookos_session_path(); // session.json location
+
+// Restore the home directory before opening SQLite and sync writes on WASM.
+bool bluebookos_init_home();
+bool bluebookos_sync_home();

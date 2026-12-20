@@ -21,9 +21,9 @@ std::string base_url_without_trailing_slash(const std::string& base) {
 
 LLMClient::Config LLMClient::Config::from_environment() {
   Config cfg;
-  if (const char* url = std::getenv("BLUEBOOK_LLM_URL"); url && *url) cfg.base_url = url;
-  if (const char* id = std::getenv("BLUEBOOK_LLM_MODEL"); id && *id) cfg.model = id;
-  if (const char* raw = std::getenv("BLUEBOOK_LLM_CONTEXT"); raw && *raw) {
+  if (const char* url = std::getenv("BLUEBOOKOS_LLM_URL"); url && *url) cfg.base_url = url;
+  if (const char* id = std::getenv("BLUEBOOKOS_LLM_MODEL"); id && *id) cfg.model = id;
+  if (const char* raw = std::getenv("BLUEBOOKOS_LLM_CONTEXT"); raw && *raw) {
     std::string_view value(raw);
     int tokens = 0;
     const auto end = value.data() + value.size();
@@ -31,7 +31,7 @@ LLMClient::Config LLMClient::Config::from_environment() {
     if (parsed.ec == std::errc{} && parsed.ptr == end && tokens >= 8192 && tokens <= 131072)
       cfg.context_tokens = tokens;
     else
-      LOG_WARN("BLUEBOOK_LLM_CONTEXT must be 8192 through 131072. Using the default.");
+      LOG_WARN("BLUEBOOKOS_LLM_CONTEXT must be 8192 through 131072. Using the default.");
   }
   return cfg;
 }
@@ -46,7 +46,7 @@ std::string LLMClient::Config::seed_toml() const {
 }
 
 LLMClient::LLMClient(Config cfg, std::unique_ptr<HttpTransport> transport)
-    : cfg_(std::move(cfg)), transport_(std::move(transport)) {}
+    : cfg_(std::move(cfg)), transport_(transport ? std::move(transport) : make_http_transport()) {}
 
 Err LLMClient::probe() {
   // Best-effort; actual status is observed on the first real chat request.
@@ -86,7 +86,6 @@ Err LLMClient::chat(const std::vector<ChatMessage>& messages,
 
   std::string body = req.dump();
 
-  if (!transport_) transport_ = make_http_transport();
   std::string url = base_url_without_trailing_slash(cfg_.base_url) + "/chat/completions";
 
   struct AccTool { std::string id; std::string name; std::string args; };

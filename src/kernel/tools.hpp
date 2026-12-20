@@ -12,6 +12,7 @@
 
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 class Tools {
 public:
@@ -19,6 +20,8 @@ public:
         const Uni& uni, std::string cwd);
 
   Result<json> dispatch(const ToolCall& call);
+  Result<json> run_program(const std::string& name, const std::vector<std::string>& argv,
+                           const std::string& input = {});
 
   // inspector: one-line events from the last tool round
   const std::vector<std::string>& events() const { return events_; }
@@ -51,10 +54,8 @@ private:
   Result<json> do_cache_get(const json& a);
   Result<json> do_cache_put(const json& a);
 
-  Result<json> kernel_generate_app(const json& a);
-  Result<json> kernel_generate_icon(const json& a);
-  Result<json> kernel_generate_wallpaper(const json& a);
-  Result<json> kernel_generate_utility(const json& a);
+  Result<json> plugin(const std::string& name, const std::string& spec,
+                      const std::vector<std::string>* argv, const std::string& input = {});
 
   VFS& vfs_;
   Cache cache_;
@@ -66,5 +67,6 @@ private:
   std::vector<std::string> events_;
 
   void event(const std::string& line);
-  std::string uni_hash() const;
+  std::unordered_map<std::string, ByteVec> bytecode_;
+  std::string uni_hash_;
 };

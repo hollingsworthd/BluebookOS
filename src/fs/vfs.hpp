@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 enum class NodeKind { File, Dir };
@@ -50,6 +51,7 @@ public:
   Result<Node> mkdir(const std::string& path, bool recursive);
   Result<void> remove(const std::string& path, bool recursive);
   Result<void> rename(const std::string& src, const std::string& dst);
+  Result<void> touch(const std::string& path, int64_t mtime);
   Result<void> chmod(const std::string& path, uint32_t mode);
   bool exists(const std::string& path);
 
@@ -77,13 +79,27 @@ public:
 
 private:
   std::unordered_map<NodeId, Node> nodes_;
+  // Each directory's children are indexed by name. Unlink a node before
+  // changing its name or parent so binary search always sees sorted entries.
   std::unordered_map<NodeId, std::vector<NodeId>> children_;
   NodeId next_id_ = 2;
   uint64_t vfs_epoch_ = 0;
 
+  // Changes since the last successful SQLite checkpoint. A VCS checkout
+  // builds a fresh VFS, so the next checkpoint replaces the snapshot.
+  friend class Persist;
+  bool replace_snapshot_ = true;
+  std::unordered_set<NodeId> dirty_;
+  std::unordered_set<NodeId> removed_;
+
   void bump_epoch();
   NodeId alloc_id();
+  std::vector<NodeId>::const_iterator child_position(
+      const std::vector<NodeId>& entries, const std::string& name) const;
+  void link_child(NodeId parent, NodeId child);
+  void unlink_child(const Node& child);
   NodeId find_child(NodeId parent, const std::string& name) const;
+  Result<const ByteVec*> file_bytes(const std::string& path) const;
   bool is_descendant(NodeId parent, NodeId id) const;
   Hash compute_file_hash(const ByteVec& data);
   void recompute_dir_hash(NodeId id);

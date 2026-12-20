@@ -117,7 +117,7 @@
     "name": "kernel_exec", "strict": true,
     "parameters": {
       "type": "object",
-      "properties": { "path": { "type": "string" }, "argv": { "type": "array" } },
+      "properties": { "path": { "type": "string" }, "argv": { "type": "array", "items": { "type": "string" } } },
       "required": ["path"], "additionalProperties": false
     }
   }},

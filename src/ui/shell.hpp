@@ -7,7 +7,14 @@
 #include "prompt/uni.hpp"
 #include "vcs/ops.hpp"
 
+#include <deque>
+#include <functional>
+#ifndef BLUEBOOKOS_WASM
+#include <chrono>
+#include <future>
+#endif
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct UiContext {
@@ -19,22 +26,38 @@ struct UiContext {
   const Uni& uni;
 
   // mutable UI state shared by panels
-  std::vector<std::string> term_lines;
-  bool term_auto_scroll = true;
+  std::deque<std::string> term_lines;
+  void term_out(std::string text);
+  bool term_clear = false;
+  uint64_t listing_epoch = 0;
+  std::unordered_map<std::string, Result<std::vector<DirEnt>>> listings;
   std::string files_dir;
   std::string file_edit_path;
   std::string file_edit_text;
   bool file_dirty = false;
   std::string chat_input;
+
+  // Actions run between frames and must never call ImGui.
+  std::function<void()> pending;
+  void submit(std::function<void()> action);
+#ifdef BLUEBOOKOS_WASM
+  bool sync_failed = false;
+#endif
 };
 
 class Shell {
 public:
-  Shell(UiContext& ctx);
+  explicit Shell(UiContext ctx);
+  bool busy();
   void init();
   void frame();
   void shutdown();
 
 private:
-  UiContext& ctx_;
+  UiContext ctx_;
+#ifndef BLUEBOOKOS_WASM
+  std::future<void> task_;
+  std::chrono::steady_clock::time_point started_;
+  bool showing_busy_ = false;
+#endif
 };

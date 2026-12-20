@@ -38,6 +38,7 @@ public:
                    const std::string& body,
                    std::function<void(const char*, size_t)> on_chunk) = 0;
   virtual int last_status() const { return 0; }
+  virtual void stop() {}
 };
 
 std::unique_ptr<HttpTransport> make_http_transport();
@@ -58,7 +59,8 @@ public:
   };
 
   explicit LLMClient(Config cfg, std::unique_ptr<HttpTransport> transport = nullptr);
-  LLMClient() = default;
+  LLMClient() : LLMClient(Config{}) {}
+  void stop() { transport_->stop(); }
 
   // Probe the LLM endpoint (GET {base}/models), short timeout.
   Err probe();

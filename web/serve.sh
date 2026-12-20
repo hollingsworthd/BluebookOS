@@ -1,3 +1,5 @@
 #!/bin/sh
-# Serve the WASM build so bluebookd can proxy /v1 to the LLM.
-python3 -m http.server 8080 --directory build/wasm
+# Serve the compiled desktop and its same-origin model and terminal endpoints.
+set -eu
+cd "$(dirname "$0")/.."
+exec build/native/bluebookosd --www build/wasm "$@"

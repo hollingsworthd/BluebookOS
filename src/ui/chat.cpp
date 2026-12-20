@@ -35,7 +35,9 @@ void render_chat(UiContext& ctx) {
     std::string line = buf;
     buf[0] = '\0';
     if (!line.empty()) {
-      too_long = ctx.kernel.handle_user_input(line) == Err::ContextExceeded;
+      ctx.submit([&ctx, line] {
+        too_long = ctx.kernel.handle_user_input(line) == Err::ContextExceeded;
+      });
     }
   }
   ImGui::End();

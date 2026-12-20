@@ -7,7 +7,7 @@
 
 -----
 
-# BlueBook.os™
+# BluebookOS™
 ### _Thee GPT Microkernel™_
 © 2026 Machine Publishers, LLC.
 
@@ -33,61 +33,143 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
+## Terminal quick start
+
+Use the same commands at the `BluebookOS:` prompt in the desktop, browser terminal and WebAssembly desktop. Try these offline.
+
+```sh
+busybox --list
+man grep
+printf 'pear\napple\npear\n' | sort | uniq -c
+echo 'hello from BluebookOS' > hello.txt
+gzip -c hello.txt | gunzip -c | tr a-z A-Z
+/bin/sha256sum hello.txt
+```
+
+The [C++ registry](src/kernel/applets.cpp) dispatches a bare name, `/bin/NAME`, `run NAME`, `busybox NAME` and the kernel's `kernel_exec` to the same applets. The website uses the daemon's compiled kernel. The desktop and WASM builds link this kernel too. The inspector reports `applet.exec`. Use `NAME --help` to see each implementation's options. The `busybox` prefix is optional.
+
+These are independent implementations of commands from the [BusyBox reference](https://busybox.net/downloads/BusyBox.html). The registry covers the virtual filesystem, text filters, comparison, file and archive formats, checksums, arithmetic, encoding, virtual identity and batch shell commands. Some have a smaller option set. The virtual shell supports quoted arguments, escapes, filename globs, pipelines, file redirection, `;`, `&&` and `||`. It buffers pipelines up to 32 MiB. The batch shells `sh`, `ash` and `hush` run compiled applets and `cd`. Use Host for an interactive system shell, full shell scripting, terminal editors and installed Linux tools that need processes, real users, links, devices or networking. Run `busybox --list-host` to see reserved names that bypass model generation. Availability in Host depends on the machine.
+
+### Generate a program once
+
+With a model connected, try `slugify "My first document"` and then `slugify "A second heading"`. An unknown program name triggers one generation request with that name and the first example arguments. **Keep secrets out of first-use arguments.** Piped text stays local. Use `ask TEXT` for chat. Use the Chat panel or ask the kernel to call `kernel_generate` with kind `utility`, a new name and a description for more control.
+
+BluebookOS compiles the generated JavaScript with QuickJS-NG. The portable source lives at `/bin/NAME` in the virtual filesystem, with a source envelope in `/var/cache` and private bytecode in SQLite. The source hash, engine version and target ABI select bytecode. The cache has no expiry. An edited program or incompatible bytecode compiles locally from source. New arguments execute the same program in a fresh JS realm. Invalid first runs do not install anything. The kernel stages successful installations for VCS.
+
+A plugin implements synchronous `function main(argv, cwd, stdin)`. It receives string arguments excluding its name, the virtual working directory and up to 1 MiB of UTF-8 input. It can print, return text or return `{stdout, stderr, code}`. For example, enter the following commands to install and use a small local filter without a model.
+
+```sh
+echo 'function main(argv, cwd, stdin) { return argv[0] + stdin.trim() }' > /bin/label
+printf 'blue' | label 'Color: '
+```
+
+The engine limits source and combined output to 64 KiB each, uses a 16 MiB heap limit and checks a one-second execution deadline. It exposes no Node.js modules, DOM, host filesystem, network or terminal handles. Native programs share the selected `BLUEBOOKOS_HOME`. The standalone WASM desktop stores its own database in browser IndexedDB per origin. Clearing that storage or deleting the native store removes cached data. Use one WASM desktop tab per origin when editing files.
+
+### Desktop and WebAssembly builds
+
+Run from the checkout with CMake 3.20+, Ninja and a C++20 compiler. The first configure downloads pinned, hash-checked [third-party dependencies](THIRD_PARTY.md). The desktop uses Metal on macOS or X11 and OpenGL on Linux.
+
+```sh
+cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --parallel 4
+ctest --test-dir build/native --output-on-failure
+cmake --install build/native --prefix "$PWD/build/dist/native"
+(cd build/dist/native && ./bluebookos)
+```
+
+For the web terminal, start the installed daemon and open [the local shell](http://127.0.0.1:9601/). The `web` directory includes xterm.js and the search, fit and links add-ons.
+
+```sh
+(cd build/dist/native && ./bluebookosd --www web)
+```
+
+For the WASM desktop, stop the web terminal daemon, activate emsdk and run these commands from the checkout. Open the same local URL to use the desktop. The native daemon supplies the same-origin model proxy.
+
+```sh
+emcmake cmake -S . -B build/wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/wasm --parallel 4
+ctest --test-dir build/wasm --output-on-failure
+cmake --install build/wasm --prefix "$PWD/build/dist/wasm"
+(cd build/dist/native && ./bluebookosd --www ../wasm)
+```
+
+When distributing either build, copy its complete installation directory under `build/dist`. Keep `LICENSE`, `licenses.txt`, `THIRD_PARTY.md` and `dependency-sources.tsv` with the program and retain the notices in the web assets.
+
+### Interactive host terminals
+
+The toolbar supports tabs, copy and paste, search, clear, text size and expansion. The native desktop and WASM use libvterm. The web shell uses xterm.js. Host sessions have their own screen and input, including alternate-screen applications, mouse reporting, bracketed paste and terminal resizing. The browser also has a mobile key row. Use **Host** and confirm to connect. Click **Host** again or press **Ctrl Shift D** to disconnect.
+
+**Host runs real programs with the desktop or daemon account's permissions.** Use a dedicated unprivileged account when offering access to other people. Disconnecting ends the terminal session. Background jobs and changes already made on the host can persist. By default BluebookOS opens `$SHELL` or `/bin/sh`. Pass `--terminal /absolute/path/to/cli` to either native executable to launch a particular installed CLI. Its credentials and dependencies must already be available to the account.
+
+For browser Host access, open `~/.bluebookos/host-9601.html` on the host computer. The daemon creates a private launcher on each start, using your selected home and port. The web terminal also lets you select this file from **Host** or **LAN**. Keep it private. It authenticates the browser tab until you close the tab or restart the daemon. The native desktop opens its PTY directly.
+
+### Verification
+
+```sh
+python3 -B tests/test_terminal.py
+python3 -B tests/test_host.py
+python3 -B tests/test_lan.py
+BLUEBOOKOS_NGINX=/path/to/nginx python3 -B tests/test_https_host.py
+```
+
+The terminal test uses a local model fixture. The PTY tests start `/bin/cat` with temporary data on loopback. The HTTPS test uses nginx, OpenSSL, IPv4 loopback and IPv6 loopback. The opt-in checks in `test_lan.py` target a configured LAN listener.
+
 ## Qwen3-Omni kernel
 
-BlueBook.os uses **Huihui Qwen3-Omni 30B A3B Instruct Abliterated** through a local OpenAI-compatible service. The desktop and `bluebookd` send text and filesystem tool requests. Audio capture and playback are outside this interface. The model server runs separately and can serve other applications. BlueBook keeps its own session and virtual files in `BLUEBOOK_HOME`.
+BluebookOS uses **Huihui Qwen3-Omni 30B A3B Instruct Abliterated** through a local OpenAI-compatible service. The desktop and `bluebookosd` send text and filesystem tool requests. Audio capture and playback are outside this interface. The model server runs separately and can serve other applications. BluebookOS keeps its own session and virtual files in `BLUEBOOKOS_HOME`.
 
 | Setting | Default |
 | --- | --- |
-| `BLUEBOOK_LLM_MODEL` | `huihui-qwen3-omni-30b-a3b-instruct-abliterated` |
-| `BLUEBOOK_LLM_URL` | `http://127.0.0.1:9931/v1` |
-| `BLUEBOOK_LLM_CONTEXT` | `131072` tokens per sequence (128K) |
-| `BLUEBOOK_HOME` | `~/.bluebook` |
+| `BLUEBOOKOS_LLM_MODEL` | `huihui-qwen3-omni-30b-a3b-instruct-abliterated` |
+| `BLUEBOOKOS_LLM_URL` | `http://127.0.0.1:9931/v1` |
+| `BLUEBOOKOS_LLM_CONTEXT` | `131072` tokens per sequence (128K) |
+| `BLUEBOOKOS_HOME` | `~/.bluebookos` |
 | Web address | [http://127.0.0.1:9601](http://127.0.0.1:9601) |
 
-Use the Instruct model’s own chat template. The client leaves thinking flags unset. The kernel sends [the original system prompt](assets/bluebook.uni) and the [tool schema](src/kernel/tools.json). It combines streamed function arguments and returns each tool result with its call ID.
+Use the Instruct model’s own chat template. The client leaves thinking flags unset. The kernel sends [the original system prompt](assets/bluebookos.uni) and the [tool schema](src/kernel/tools.json). It combines streamed function arguments and returns each tool result with its call ID.
 
 The deployed server uses 2× YaRN scaling to extend this checkpoint's 65,536-token training window to 131,072 tokens (128K). Recall and accuracy beyond 65,536 tokens are uncertain. Its two request slots share one 128K key/value cache. A single request can use the full window when the other slot is idle. If both clients need a long context at once, run their requests in sequence.
 
-The 128K window covers the system prompt, tool definitions, recent conversation, tool results and the reply. BlueBook reserves up to 4,096 tokens for each reply plus 512 for the chat template. It estimates the size of the remaining input from UTF-8 bytes. When earlier turns no longer fit, it leaves them in your session and omits them from the request. If the server reports a context overflow, BlueBook retries with fewer complete turns. If the current turn alone is too large, shorten the request or read a smaller file.
+The 128K window covers the system prompt, tool definitions, recent conversation, tool results and the reply. BluebookOS reserves up to 4,096 tokens for each reply plus 512 for the chat template. It estimates the size of the remaining input from UTF-8 bytes. When earlier turns no longer fit, it leaves them in your session and omits them from the request. If the server reports a context overflow, BluebookOS retries with fewer complete turns. If the current turn alone is too large, shorten the request or read a smaller file.
 
-Both programs read the model, URL and context from the environment at startup. The daemon's `--llm` option takes precedence over the URL. The first boot seeds a snapshot in the virtual `/etc/bluebook.toml`. Use `info` in the terminal to check the active model, URL, `context_tokens` and reply cap `max_tokens` on an existing installation. There is no need to reset the filesystem.
+Both programs read the model, URL and context from the environment at startup. The daemon's `--llm` option takes precedence over the URL. The first boot seeds a snapshot in the virtual `/etc/bluebookos.toml`. Use `info` in the terminal to check the active model, URL, `context_tokens` and reply cap `max_tokens`.
 
 ## Run on Linux
 
-The [user unit](deploy/bluebookd.service) expects this checkout at `~/Projects/bluebook.os` and a separately managed `local-omni.service` on the same Linux host. Check that the model list contains the exact alias above. Check the server's per-sequence limit before using long prompts. With llama.cpp, read `default_generation_settings.n_ctx` from `/props` on the model server. A total context split between multiple slots can give each slot a smaller window. To match a smaller server, set `BLUEBOOK_LLM_CONTEXT` to its per-sequence limit between 8192 and 131072 in the daemon's service environment and restart `bluebookd`.
+The [user unit](deploy/bluebookosd.service) expects this checkout at `~/Projects/BluebookOS` and a separately managed `local-omni.service` on the same Linux host. Check that the model list contains the exact alias above. Check the server's per-sequence limit before using long prompts. With llama.cpp, read `default_generation_settings.n_ctx` from `/props` on the model server. A total context split between multiple slots can give each slot a smaller window. To match a smaller server, set `BLUEBOOKOS_LLM_CONTEXT` to its per-sequence limit between 8192 and 131072 in the daemon's service environment and restart `bluebookosd`.
 
 Build with CMake 3.20 or later, Ninja and a C++20 compiler. The daemon and tests do not require a graphical session.
 
 ```sh
-cd ~/Projects/bluebook.os
+cd ~/Projects/BluebookOS
 export PATH="$HOME/.local/bin:$PATH"
 systemctl --user is-active local-omni.service
 python3 -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:9931/v1/models", timeout=5).read().decode())'
 python3 -c 'import json, urllib.request as u; print(json.load(u.urlopen("http://127.0.0.1:9931/props", timeout=30))["default_generation_settings"]["n_ctx"])'
 cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/native --parallel 4 --target bluebookd test_hash test_vfs test_vcs test_prompt test_tools
+cmake --build build/native --parallel 4 --target bluebookosd bluebookos_tests
 ctest --test-dir build/native --output-on-failure
 ```
 
-Install or update between sessions. Preserve existing service overrides and back up the previous binary and unit before replacing them.
+Install the daemon and notices for your user account. The service uses assets in the checkout and the web terminal in `build/native/web`, so keep both directories in place.
 
 ```sh
-install -Dm755 build/native/bluebookd "$HOME/.local/bin/bluebookd"
-install -Dm644 deploy/bluebookd.service "$HOME/.config/systemd/user/bluebookd.service"
+install -Dm755 build/native/bluebookosd "$HOME/.local/bin/bluebookosd"
+install -Dm644 -t "$HOME/.local/share/doc/bluebookos" LICENSE THIRD_PARTY.md build/native/licenses.txt build/native/dependency-sources.tsv
+install -Dm644 deploy/bluebookosd.service "$HOME/.config/systemd/user/bluebookosd.service"
 systemctl --user daemon-reload
-systemctl --user enable bluebookd.service
-systemctl --user restart bluebookd.service
+systemctl --user enable bluebookosd.service
+systemctl --user restart bluebookosd.service
 python3 -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:9601/health", timeout=5).read().decode())'
 ```
 
-The daemon listens on Linux loopback. For direct browser access from a trusted network, enable the [private LAN listener](#private-lan-access). For access over SSH, keep this tunnel open and visit [BlueBook.os](http://127.0.0.1:9601). Replace the hostname for a different Linux host.
+The daemon listens on Linux loopback. For direct browser access from a trusted network, enable the [private LAN listener](#private-lan-access). For access over SSH, keep this tunnel open and visit [BluebookOS](http://127.0.0.1:9601). Replace the hostname for a different Linux host.
 
 ```sh
 ssh -N -L 9601:127.0.0.1:9601 linux-host
 ```
 
-If SSH uses IPv6 and cannot bind the IPv4 loopback address on your workstation, run this command and open [BlueBook.os over IPv6](http://[::1]:9601/). The remote daemon still listens on IPv4 loopback.
+If SSH uses IPv6 and cannot bind the IPv4 loopback address on your workstation, run this command and open [BluebookOS over IPv6](http://[::1]:9601/). The remote daemon still listens on IPv4 loopback.
 
 ```sh
 ssh -6 -N -L '[::1]:9601:127.0.0.1:9601' linux-host
@@ -95,50 +177,57 @@ ssh -6 -N -L '[::1]:9601:127.0.0.1:9601' linux-host
 
 The health route checks the daemon. To check the model as well, enter `info` and then ask the kernel to read `/etc/hostname` with `fs_read`. Compare its answer with `cat /etc/hostname`. The first response may take longer while the model loads. If chat fails, check `local-omni.service` and its model list before restarting the web daemon.
 
-To switch providers, set `BLUEBOOK_LLM_URL` and `BLUEBOOK_LLM_MODEL` in a `[Service]` drop-in using `systemctl --user edit bluebookd.service`, then restart the daemon and verify `info`. To roll back an upgrade, restore the prior binary and unit, reload the user manager and restart only `bluebookd.service`. Keep the shared model service and the BlueBook home directory intact.
+To switch providers, set `BLUEBOOKOS_LLM_URL` and `BLUEBOOKOS_LLM_MODEL` in a `[Service]` drop-in using `systemctl --user edit bluebookosd.service`, then restart the daemon and verify `info`.
 
 ### Private LAN access
 
-Open `https://<hostname>.local:9601/` on the trusted LAN. HTTP on the same port redirects to HTTPS. The optional [user service](deploy/bluebook-lan.service) runs nginx separately from `bluebookd`. The original loopback URL and SSH tunnel continue to work.
+Open `https://<hostname>.local:9601/` on the trusted LAN. HTTP on the same port redirects to HTTPS. The optional [user service](deploy/bluebookos-lan.service) runs nginx separately from `bluebookosd`. The original loopback URL and SSH tunnel continue to work.
 
-**Every device on the allowed subnets can read and change the same BlueBook session and virtual files without a login.** Choose only trusted subnets. The listener checks the hostname and browser origin and keeps the raw `/v1` model proxy on loopback.
+**Every device on the allowed subnets can read and change the same BluebookOS session and virtual files without a login.** Choose only trusted subnets. The listener checks the hostname and browser origin and keeps the raw `/v1` model proxy on loopback.
 
-Use Python 3.9+, iproute2 and an nginx build with HTTPS support. Install nginx as `~/.local/bin/bluebook-nginx` or link that path to a maintained system binary. On Ubuntu you can extract the package without root privileges. Repeat the extraction when nginx updates are available.
+Use Python 3.9+, iproute2 and an nginx build with HTTPS support. Install nginx as `~/.local/bin/bluebookos-nginx` or link that path to a maintained system binary. On Ubuntu you can extract the package without root privileges. Repeat the extraction when nginx updates are available.
 
 ```sh
 (cd "$(mktemp -d)" && apt-get download nginx && dpkg-deb -x nginx_*.deb pkg &&
-    install -Dm755 pkg/usr/sbin/nginx "$HOME/.local/bin/bluebook-nginx")
+    install -Dm755 pkg/usr/sbin/nginx "$HOME/.local/bin/bluebookos-nginx")
 ```
 
-Use an mDNS hostname and a server certificate for that name issued by a CA your clients trust. Replace the example hostname, networks and certificate paths below. Specify one or more private IPv4 or IPv6 ULA subnets. Keep the key readable only by the service account.
+A visitor opens **Host** and confirms. Open **LAN** in the owner's local web terminal to allow, deny or disconnect that visitor. Check the address with the visitor before approving. There are no pairing codes. Requests expire after 90 seconds. Up to four active PTYs can run at once. Approval grants the visitor an independent real terminal under the daemon account. Keep the nginx proxy on private networks, with its exact host and origin checks and client-header replacement intact.
+
+For self-signed HTTPS, choose a resolvable mDNS hostname and use the matching name in both the certificate and network file. The following example creates a new certificate only when both files are absent. Compare its SHA-256 fingerprint over a trusted channel and trust the verified certificate on each client before using Host. A browser warning can also indicate a different server. Never share the private key. If you already have a trusted certificate and key, place them at the same paths and skip certificate generation.
 
 ```sh
-cd ~/Projects/bluebook.os
-lan="$HOME/.config/bluebook/lan"
+cd ~/Projects/BluebookOS
+lan="$HOME/.config/bluebookos/lan"
 install -d -m700 "$lan"
 printf '%s\n' 'book.local 192.168.1.0/24 fd00:1::/64' > "$lan/network"
-ln -s /path/to/server.crt "$lan/server.crt"
-ln -s /path/to/server.key "$lan/server.key"
-install -Dm644 deploy/bluebook-lan.service "$HOME/.config/systemd/user/bluebook-lan.service"
+(
+    umask 077
+    test ! -e "$lan/server.key" && test ! -e "$lan/server.crt" &&
+    openssl req -x509 -newkey rsa:3072 -nodes -days 365 -subj /CN=book.local \
+        -addext subjectAltName=DNS:book.local -keyout "$lan/server.key" -out "$lan/server.crt"
+)
+openssl x509 -in "$lan/server.crt" -noout -fingerprint -sha256
+install -Dm644 deploy/bluebookos-lan.service "$HOME/.config/systemd/user/bluebookos-lan.service"
 systemctl --user daemon-reload
-systemctl --user enable --now bluebook-lan.service
-BLUEBOOK_LAN_TEST_HOST=book.local BLUEBOOK_LAN_TEST_CA=/path/to/ca.crt python3 -B tests/test_lan.py
+systemctl --user enable --now bluebookos-lan.service
+BLUEBOOKOS_LAN_TEST_HOST=book.local BLUEBOOKOS_LAN_TEST_CA="$lan/server.crt" python3 -B tests/test_lan.py
 ```
 
-The service checks for address and certificate changes every minute. To restore loopback-only access, run `systemctl --user disable --now bluebook-lan.service`. The daemon, model service and data directory stay in place.
+The service checks for address and certificate changes every minute. To restore loopback-only access, run `systemctl --user disable --now bluebookos-lan.service`. The daemon, model service and data directory stay in place.
 
 -----
 
 #### Example prompt
 
-The running kernel reads [assets/bluebook.uni](assets/bluebook.uni). The original example below illustrates the prompt structure.
+The running kernel reads [assets/bluebookos.uni](assets/bluebookos.uni). The original example below illustrates the prompt structure.
 
 ```
 {
-  "bbos_system": {
+  "bluebookos_system": {
   "meta": {
     "observer_state": "sealed",
-    "universe": "BlueBook.os",
+    "universe": "BluebookOS",
     "cumulative": true,
     "notes": [
       "All meta structures are external and not perceivable by in-universe entities.",
@@ -242,13 +331,13 @@ The running kernel reads [assets/bluebook.uni](assets/bluebook.uni). The origina
     }
   },
   "bible": {
-    "id": "bbos_bible",
+    "id": "bluebookos_bible",
     "layers": {
       "core": {
         "axioms": [
-            "BlueBook.os generates structure through presence.",
+            "BluebookOS generates structure through presence.",
             "Bible grows recursively but remains sealed.",
-            "Bible and BlueBook.os grow in parallel."
+            "Bible and BluebookOS grow in parallel."
           ]
         },
       "forms": {

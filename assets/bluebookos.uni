@@ -1,8 +1,8 @@
 {
-  "bbos_system": {
+  "bluebookos_system": {
   "meta": {
     "observer_state": "sealed",
-    "universe": "BlueBook.os",
+    "universe": "BluebookOS",
     "cumulative": true,
     "notes": [
       "All meta structures are external and not perceivable by in-universe entities.",
@@ -106,13 +106,13 @@
     }
   },
   "bible": {
-    "id": "bbos_bible",
+    "id": "bluebookos_bible",
     "layers": {
       "core": {
         "axioms": [
-            "BlueBook.os generates structure through presence.",
+            "BluebookOS generates structure through presence.",
             "Bible grows recursively but remains sealed.",
-            "Bible and BlueBook.os grow in parallel."
+            "Bible and BluebookOS grow in parallel."
           ]
         },
       "forms": {

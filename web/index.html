@@ -3,148 +3,225 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BlueBook.os</title>
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="same-origin">
+<title>BluebookOS</title>
+<link rel="license" href="/licenses.txt">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/vendor/xterm.css">
 <style>
-  :root { --pink:#ff2d95; --bg:#07070b; --fg:#eee; --dim:#8a8a96; --panel:rgba(8,8,14,.82); }
-  * { box-sizing:border-box; }
-  html, body { margin:0; height:100%; background:#050507; color:var(--fg);
-    font:14px/1.45 ui-monospace, "IBM Plex Mono", Menlo, Consolas, monospace; }
-  body {
-    background: #050507 url("/assets/Wallpaper1.png") center/cover no-repeat fixed;
+  :root {
+    --pink:#ff469f; --fg:#eeeef5; --muted:#a8a6b6; --edge:#302e39; --panel:#18171f;
+    --terminal:#101016; --amber:#ffbd73; --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+    --size:15px;
+    font:14px/1.45 system-ui,sans-serif; color:var(--fg); background:var(--terminal);
   }
-  #app { min-height:100%; display:grid; grid-template-rows:auto 1fr auto;
-    background: linear-gradient(180deg, rgba(5,5,8,.35), rgba(5,5,8,.72)); }
-  header, footer { padding:.55rem 1rem; background:var(--panel); backdrop-filter:blur(8px);
-    display:flex; gap:1rem; align-items:center; }
-  header h1 { font-size:1rem; margin:0; color:var(--pink); letter-spacing:.04em; font-weight:600; }
-  header .meta, footer { color:var(--dim); font-size:.85rem; }
-  main { display:grid; grid-template-columns: 220px 1fr; min-height:0; }
-  #files { overflow:auto; padding:.8rem; background:var(--panel); border-right:1px solid #1c1c28; }
-  #files h2 { margin:0 0 .5rem; font-size:.75rem; color:var(--pink); text-transform:uppercase; letter-spacing:.08em; }
-  #files button { display:block; width:100%; text-align:left; background:none; border:0; color:var(--fg);
-    font:inherit; padding:.15rem .2rem; cursor:pointer; }
-  #files button:hover { color:var(--pink); }
-  #termwrap { display:flex; flex-direction:column; min-height:0; }
-  #term { flex:1; overflow:auto; padding:1rem; white-space:pre-wrap; word-break:break-word; }
-  #term .prompt { color:var(--pink); }
-  #term .out { color:#d8d8e2; }
-  #term .aria { color:#ffb3dc; }
-  form { display:flex; gap:.5rem; padding:.6rem 1rem; background:var(--panel); }
-  input[type=text] { flex:1; background:#0c0c14; border:1px solid #2a2a3a; color:var(--fg);
-    font:inherit; padding:.45rem .6rem; outline:none; }
-  input[type=text]:focus { border-color:var(--pink); }
-  button.go { background:var(--pink); color:#14010a; border:0; font:inherit; font-weight:700;
-    padding:.45rem .9rem; cursor:pointer; }
-  .busy { opacity:.6; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; height:100vh; height:100dvh; display:flex; flex-direction:column; overflow:hidden; }
+  header,nav,footer,button,form,.row,.tab,.group { display:flex; align-items:center; gap:8px; }
+  header,nav,footer { flex:none; background:var(--panel); padding:0 16px; }
+  header,nav { border-bottom:1px solid var(--edge); }
+  header { height:51px; padding-top:7px; background:#111117; }
+  h1 { font-size:16px; margin:0 22px 6px 0; letter-spacing:-.5px; display:flex; align-items:center; gap:10px; }
+  svg { width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:1.7;
+    stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  #logo { width:27px; height:27px; color:var(--pink); stroke-width:2; }
+  button,input { font:inherit; color:inherit; }
+  button { font-size:13px; font-weight:500; background:transparent; border:0; padding:7px 9px;
+    border-radius:5px; cursor:pointer; justify-content:center; flex:none; white-space:nowrap; }
+  button:hover:not(:disabled),button[aria-pressed=true] { background:#2a2934; color:white; }
+  button:disabled { opacity:.42; cursor:default; }
+  :focus-visible { outline:2px solid var(--pink); outline-offset:-2px; }
+  #tabs { display:flex; align-self:stretch; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  .tab { color:var(--muted); border-radius:7px 7px 0 0; padding:0 6px; gap:3px; }
+  .tab.active { color:var(--fg); background:var(--panel); box-shadow:inset 0 2px var(--pink); }
+  .tab.host { color:var(--amber); }
+  .tab.host.active { box-shadow:inset 0 2px var(--amber); }
+  .tab .close { padding:5px; }
+  .tab .close svg { width:13px; height:13px; }
+  #new { margin-bottom:6px; }
+  nav { gap:12px; padding:8px 14px; overflow-x:auto; scrollbar-width:thin; }
+  .group { gap:3px; }
+  .group+.group { border-left:1px solid var(--edge); padding-left:12px; }
+  .grow { flex:1; }
+  #host { border:1px solid #464352; }
+  #host[aria-pressed=true] { color:var(--amber); border-color:#996236; background:#34261e; }
+  #switch { width:25px; border-radius:10px; background:#5e5c6c; padding:3px; }
+  #switch::after { content:''; display:block; width:9px; height:9px; border-radius:50%; background:white; }
+  #host[aria-pressed=true] #switch { background:var(--amber); }
+  #host[aria-pressed=true] #switch::after { background:#372415; transform:translateX(10px); }
+  #size { font:12px var(--mono); padding:7px 4px; }
+  main { flex:1; display:flex; min-height:0; position:relative; }
+  aside { width:224px; flex:none; overflow:auto; background:#15151d; border-right:1px solid var(--edge); padding:14px 10px; }
+  aside .row { margin:0 6px 10px; }
+  aside strong { font-size:12px; letter-spacing:.6px; text-transform:uppercase; }
+  #path { color:var(--muted); font:13px var(--mono); overflow-wrap:anywhere; margin:12px 7px; }
+  #files button { justify-content:flex-start; width:100%; padding:8px; }
+  #files span { overflow:hidden; text-overflow:ellipsis; }
+  #files svg { color:#aaa9bc; }
+  #files .folder { color:#f9a0cd; }
+  #workspace { position:relative; min-width:0; flex:1; display:flex; flex-direction:column; }
+  #stage { position:relative; min-height:0; flex:1; margin:16px 6px 8px 16px; }
+  .screen { position:absolute; inset:0; overflow:hidden; }
+  #command,#keys { border-top:1px solid var(--edge); background:#17161f; padding:10px 16px; }
+  #command { font:var(--size) var(--mono); }
+  #prompt { color:var(--pink); flex:none; max-width:48%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #cmd { flex:1; min-width:0; padding:6px 0; background:none; border:none; outline:none; caret-color:var(--pink); }
+  #cmd::placeholder,#query::placeholder { color:#8e8c9f; }
+  #command:focus-within { border-top-color:#844163; }
+  #run { color:var(--pink); }
+  #keys { overflow-x:auto; padding:6px 12px; }
+  #keys button { background:#272631; font:12px var(--mono); }
+  #find { position:absolute; right:14px; top:10px; z-index:5; padding:6px; background:var(--panel);
+    border:1px solid #484653; border-radius:7px; box-shadow:0 6px 28px #0008; max-width:calc(100% - 28px); gap:3px; }
+  #query { padding:5px; background:var(--terminal); border:1px solid var(--edge); border-radius:4px; width:185px; min-width:0; }
+  #count { font:12px var(--mono); white-space:nowrap; }
+  footer { font-size:12px; color:var(--muted); gap:14px; height:30px; border-top:1px solid var(--edge); }
+  footer span { white-space:nowrap; }
+  #status { color:#95ddbc; }
+  body.host #status { color:var(--amber); }
+  #status::before { content:'●'; margin-right:6px; font-size:10px; }
+  #notice { overflow:hidden; text-overflow:ellipsis; }
+  #dimensions { font:12px var(--mono); }
+  dialog { color:var(--fg); background:var(--panel); border:1px solid #444150; max-width:min(420px,92vw); padding:22px; border-radius:10px; }
+  dialog::backdrop { background:#040408af; }
+  h2 { font-size:18px; margin:0; }
+  p { color:#c7c6d2; }
+  code,kbd { font:13px var(--mono); color:#ffc1df; }
+  dialog button { background:#383642; padding:9px 14px; }
+  #enable,#choose-owner { background:var(--amber); color:#292019; }
+  #owner-path { display:block; overflow-wrap:anywhere; user-select:all; margin:10px 0; }
+  #owner-error { color:#ff9d9d; }
+  #owner-error:empty { display:none; }
+  dialog form { justify-content:flex-end; }
+  #lan.pending { background:#432e1f; color:var(--amber); }
+  #visitors .row { margin:15px 0; flex-wrap:wrap; }
+  #visitors .row span { overflow-wrap:anywhere; }
+  @media(max-width:900px) {
+    nav { gap:6px; padding:7px 10px; }
+    .group+.group { padding-left:6px; }
+    nav .label { display:none; }
+    aside { width:180px; }
+  }
+  @media(max-width:630px) {
+    header,footer { padding-left:10px; padding-right:10px; }
+    h1 { margin-right:2px; }
+    h1 span { display:none; }
+    aside { position:absolute; z-index:6; left:0; top:0; bottom:0; box-shadow:8px 0 20px #0005; width:72%; }
+    #stage { margin:10px 4px 6px 10px; }
+    #command { font-size:16px; padding:8px 10px; }
+    footer { gap:8px; }
+    #size { display:none; }
+    #keys { gap:5px; }
+  }
+  a { color:#ff9acd; }
 </style>
+<script defer src="/vendor/xterm.js"></script>
+<script defer src="/vendor/addon-fit.js"></script>
+<script defer src="/vendor/addon-search.js"></script>
+<script defer src="/vendor/addon-web-links.js"></script>
+<script defer src="/terminal.js"></script>
 </head>
 <body>
-<div id="app">
-  <header>
-    <h1>BlueBook.os</h1>
-    <div class="meta" id="status">connecting…</div>
-  </header>
-  <main>
-    <aside id="files"><h2>files</h2><div id="filelist"></div></aside>
-    <div id="termwrap">
-      <div id="term"></div>
-      <form id="f">
-        <input id="cmd" type="text" autocomplete="off" spellcheck="false" autofocus placeholder="help">
-        <button class="go" type="submit">enter</button>
-      </form>
+<header>
+  <h1><svg id="logo" viewBox="0 0 24 24"><path d="M12 6 Q8 2 2 4v15q6-2 10 2 4-4 10-2V4q-6-2-10 2v15M6 9l2 2-2 2m9 1h3"/></svg><span>BluebookOS</span></h1>
+  <div id="tabs" aria-label="Sessions"></div>
+  <button id="new" data-icon="plus" title="New terminal"></button>
+</header>
+<nav aria-label="Terminal actions">
+  <div class="group">
+    <button id="toggle-files" data-icon="folder" title="Toggle virtual files"><span class="label">Files</span></button>
+    <button id="host" data-icon="shield" title="Toggle host access" aria-pressed="false">Host <span id="switch"></span></button>
+    <button id="lan" data-icon="lan" title="Manage LAN host access" hidden>LAN <span id="requests"></span></button>
+  </div>
+  <div class="group">
+    <button id="copy" data-icon="copy" title="Copy selection or screen (Ctrl Shift C)"><span class="label">Copy</span></button>
+    <button id="paste" data-icon="paste" title="Paste (Ctrl Shift V)"><span class="label">Paste</span></button>
+    <button id="search" data-icon="search" title="Find in terminal (Ctrl Shift F)"><span class="label">Find</span></button>
+    <button id="clear" data-icon="clear" title="Clear terminal"><span class="label">Clear</span></button>
+  </div>
+  <div class="group">
+    <button id="smaller" data-icon="minus" title="Decrease font size"></button>
+    <button id="size" title="Reset font size"></button>
+    <button id="larger" data-icon="plus" title="Increase font size"></button>
+  </div>
+  <div class="grow"></div>
+  <div class="group">
+    <button id="fullscreen" data-icon="expand" title="Toggle fullscreen"></button>
+    <button id="help" data-icon="help" title="Help and shortcuts"></button>
+  </div>
+</nav>
+<main>
+  <aside id="sidebar">
+    <div class="row"><strong class="grow">Virtual files</strong><button id="up" data-icon="up" title="Parent directory"></button></div>
+    <div id="path"></div>
+    <div id="files"></div>
+  </aside>
+  <section id="workspace">
+    <div id="stage"></div>
+    <form id="find" hidden>
+      <input id="query" placeholder="Find in terminal" aria-label="Search text" autocomplete="off">
+      <span id="count"></span>
+      <button data-icon="up" id="prev" type="button" title="Previous match"></button>
+      <button data-icon="down" title="Next match"></button>
+      <button data-icon="close" id="dismiss" type="button" title="Close search"></button>
+    </form>
+    <form id="command">
+      <span id="prompt">BluebookOS:$</span>
+      <input id="cmd" autofocus autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type a command" aria-label="BluebookOS command">
+      <button id="run" data-icon="enter" title="Run command"></button>
+    </form>
+    <div id="keys" class="row" hidden>
+      <button data-key="27">Esc</button><button data-key="9">Tab</button>
+      <button data-key="3">Ctrl C</button><button data-key="4">Ctrl D</button>
+      <button data-key="1">Ctrl A</button><button data-key="5">Ctrl E</button>
+      <button data-key="12">Ctrl L</button>
     </div>
-  </main>
-  <footer id="foot">bbos</footer>
-</div>
-<script>
-const term = document.getElementById('term');
-const cmd = document.getElementById('cmd');
-const filelist = document.getElementById('filelist');
-const statusEl = document.getElementById('status');
-const foot = document.getElementById('foot');
-let cwd = '/home/user';
-let busy = false;
-
-function print(html) {
-  term.insertAdjacentHTML('beforeend', html + '\n');
-  term.scrollTop = term.scrollHeight;
-}
-function promptLine(line) {
-  print('<span class="prompt">bbos:' + cwd + '$</span> ' + escapeHtml(line));
-}
-function escapeHtml(s) {
-  return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-}
-function renderFiles(files) {
-  filelist.innerHTML = '';
-  const up = document.createElement('button');
-  up.textContent = '../';
-  up.onclick = () => run('cd ..');
-  filelist.appendChild(up);
-  (files || []).forEach(f => {
-    const b = document.createElement('button');
-    b.textContent = f.kind === 'dir' ? f.name + '/' : f.name;
-    b.onclick = () => {
-      if (f.kind === 'dir') run('cd ' + f.name);
-      else run('cat ' + f.name);
-    };
-    filelist.appendChild(b);
-  });
-}
-function applyState(j) {
-  if (j.cwd) cwd = j.cwd;
-  if (j.files) renderFiles(j.files);
-  statusEl.textContent = 'cwd ' + cwd;
-  foot.textContent = 'bbos:' + cwd;
-}
-async function refresh() {
-  try {
-    const r = await fetch('/api/state');
-    const j = await r.json();
-    applyState(j);
-    if (!term.dataset.booted) {
-      print('BlueBook.os');
-      print('type help');
-      (j.history || []).forEach(h => {
-        if (h.role === 'user') promptLine(h.content);
-        else if (h.role === 'assistant') print('<span class="aria">' + escapeHtml(h.content) + '</span>');
-      });
-      term.dataset.booted = '1';
-    }
-  } catch (e) {
-    statusEl.textContent = 'offline';
-  }
-}
-async function run(text) {
-  if (!text || busy) return;
-  busy = true;
-  document.getElementById('app').classList.add('busy');
-  promptLine(text);
-  try {
-    const r = await fetch('/api/input', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text })
-    });
-    const j = await r.json();
-    applyState(j);
-    (j.output || []).forEach(line => {
-      print('<span class="out">' + escapeHtml(line) + '</span>');
-    });
-  } catch (e) {
-    print('error: ' + e);
-  }
-  busy = false;
-  document.getElementById('app').classList.remove('busy');
-  cmd.focus();
-}
-document.getElementById('f').addEventListener('submit', ev => {
-  ev.preventDefault();
-  const t = cmd.value;
-  cmd.value = '';
-  run(t);
-});
-refresh();
-</script>
+  </section>
+</main>
+<footer>
+  <span id="status">Connecting</span><span class="grow" id="notice" role="status"></span>
+  <span id="dimensions"></span>
+</footer>
+<dialog id="owner" aria-labelledby="owner-title" aria-describedby="owner-instructions">
+  <h2 id="owner-title">Verify host access</h2>
+  <p id="owner-instructions">Choose the private file created by BluebookOS on this computer.
+    <code id="owner-path"></code>
+    If you use a custom BluebookOS home, look there instead.</p>
+  <p>Keep this file private. Anyone with a copy can run commands on this computer.</p>
+  <p id="owner-error" role="alert"></p>
+  <input id="owner-file" type="file" accept=".html,text/html" hidden>
+  <form method="dialog">
+    <button>Cancel</button>
+    <button id="choose-owner" type="button" autofocus>Choose owner file</button>
+  </form>
+</dialog>
+<dialog id="confirm">
+  <h2>Enable host access in this tab?</h2>
+  <p>Commands will run on the computer hosting BluebookOS with the daemon user’s permissions. They can change real files. Only continue if you trust this machine.</p>
+  <p>Switch Host off or press <kbd>Ctrl Shift D</kbd> to end the session.</p>
+  <form method="dialog"><button value="cancel" autofocus>Cancel</button><button id="enable" value="enable">Start host session</button></form>
+</dialog>
+<dialog id="waiting">
+  <h2>Waiting for host approval</h2>
+  <p>The person at the server can approve your request from the LAN button at <code id="server"></code>. Requests expire after 90 seconds.</p>
+  <form method="dialog"><button>Cancel request</button></form>
+</dialog>
+<dialog id="access">
+  <h2>LAN host access</h2>
+  <p>Allow only visitors you trust. Each approved visitor can run commands on this computer and change real files.</p>
+  <div id="visitors"></div>
+  <form method="dialog"><button autofocus>Done</button></form>
+</dialog>
+<dialog id="guide">
+  <h2>Terminal shortcuts</h2>
+  <p>Type <code>help</code> for builtins. A new program name generates a cached JavaScript plugin. Try <code>reverse "BluebookOS"</code> twice with different text. Use <code>ask</code> for chat.</p>
+  <p>Tabs keep separate scrollback and command history. BluebookOS tabs share the same virtual files, directory and chat.</p>
+  <p><kbd>↑ ↓</kbd> Browse command history<br><kbd>Ctrl Shift C / V</kbd> Copy or paste<br><kbd>Ctrl Shift F</kbd> Find text<br><kbd>Ctrl Shift D</kbd> End host access</p>
+  <p><a href="/licenses.txt" target="_blank" rel="noopener">Licenses and acknowledgments</a></p>
+  <p>Host opens an independent terminal on the server. Remote access requires HTTPS and approval on the server.</p>
+  <form method="dialog"><button autofocus>Close</button></form>
+</dialog>
 </body>
 </html>
